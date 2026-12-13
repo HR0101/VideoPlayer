@@ -8,17 +8,18 @@ struct RemoteVideoThumbnailView: View {
 
     var body: some View {
         let content = ZStack {
-            Rectangle().fill(Color.appDarkSurface)
+            Rectangle().fill(Color.appDarkSurface).overlay {
             AsyncImage(url: thumbnailURL) { phase in
                 switch phase {
                 case .success(let image):
                     image.resizable().aspectRatio(contentMode: contentMode)
                         .transition(.opacity)
                 case .failure:
-                    Image(systemName: "photo").font(.largeTitle).foregroundColor(.white.opacity(0.2))
+                    Image(systemName: "photo").font(.largeTitle).foregroundColor(Color.secondary)
                 default:
                     SkeletonCard(cornerRadius: 0)
                 }
+            }
             }
         }
         
@@ -36,7 +37,6 @@ struct RemoteVideoThumbnailView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusM, style: .continuous))
-        .shadow(color: Color.black.opacity(0.4), radius: 6, x: 0, y: 4)
         .overlay(alignment: .bottomTrailing) {
             if duration > 0 {
                 Text(duration.mediaDurationText)

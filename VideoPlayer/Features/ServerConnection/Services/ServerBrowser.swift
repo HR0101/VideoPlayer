@@ -4,6 +4,7 @@ import Network
 @MainActor
 class ServerBrowser: NSObject, ObservableObject, NetServiceBrowserDelegate, NetServiceDelegate {
     @Published var discoveredServers: [DiscoveredServer] = []
+    var manualSelection = false
     private let browser = NetServiceBrowser()
 
     override init() {
@@ -38,7 +39,9 @@ class ServerBrowser: NSObject, ObservableObject, NetServiceBrowserDelegate, NetS
               let index = discoveredServers.firstIndex(where: { $0.service == sender }) else { return }
 
         let port = sender.port
-        let addressString = "http://\(host):\(port)"
+        // Bonjour の完全修飾名を Cookie のホスト名に合わせる．
+        let normalizedHost = host.hasSuffix(".") ? String(host.dropLast()) : host
+        let addressString = "http://\(normalizedHost):\(port)"
 
         DispatchQueue.main.async {
             guard self.discoveredServers.indices.contains(index) else { return }

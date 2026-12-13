@@ -16,7 +16,7 @@ struct ShortsTabView: View {
         )
       }
     } else {
-      ServerConnectingView(title: "ショート")
+      ServerConnectingView(title: "ショート").onAppear { navState.isShowingShorts = false }
     }
   }
 }

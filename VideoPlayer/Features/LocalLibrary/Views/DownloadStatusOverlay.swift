@@ -17,42 +17,37 @@ struct DownloadStatusOverlay: View {
         progressView
       }
     }
-    .animation(
-      .spring(response: 0.4, dampingFraction: 0.8),
+    .arkAnimation(
+      ArkMotion.smooth,
       value: downloadManager.isDownloading
     )
   }
 
   private func errorView(message: String) -> some View {
     HStack(spacing: 12) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .foregroundStyle(.red)
+      Image(systemName: "exclamationmark.triangle")
+        .foregroundStyle(Color.appCaution)
       Text(message)
         .font(.caption.weight(.medium))
-        .foregroundStyle(.white)
+        .foregroundStyle(Color.appIcon)
         .lineLimit(2)
       Spacer()
       Button {
-        withAnimation {
+        withArkAnimation {
           downloadManager.errorMessage = nil
         }
       } label: {
         Image(systemName: "xmark")
           .font(.caption.weight(.bold))
-          .foregroundStyle(.white.opacity(0.7))
+          .foregroundStyle(.secondary).minimumTapTarget()
       }
     }
     .padding(14)
     .glassCard(cornerRadius: AppTheme.radiusM)
-    .overlay {
-      RoundedRectangle(cornerRadius: AppTheme.radiusM, style: .continuous)
-        .strokeBorder(Color.red.opacity(0.5), lineWidth: 1)
-    }
-    .environment(\.colorScheme, .dark)
     .padding(.horizontal)
     .onAppear {
       DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-        withAnimation {
+        withArkAnimation {
           downloadManager.errorMessage = nil
         }
       }
@@ -62,16 +57,15 @@ struct DownloadStatusOverlay: View {
   private func successView(message: String) -> some View {
     HStack(spacing: 12) {
       Image(systemName: "checkmark.circle.fill")
-        .foregroundStyle(.green)
+        .foregroundStyle(Color.appOnline)
         .symbolEffect(.bounce, value: message)
       Text(message)
         .font(.subheadline.weight(.semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
       Spacer()
     }
     .padding(14)
     .glassCard(cornerRadius: AppTheme.radiusM)
-    .environment(\.colorScheme, .dark)
     .padding(.horizontal)
   }
 
@@ -85,12 +79,12 @@ struct DownloadStatusOverlay: View {
           Spacer()
           Text("\(Int(downloadManager.progress * 100))%")
             .font(.caption.weight(.bold).monospacedDigit())
-            .foregroundStyle(Color.appGold)
+            .foregroundStyle(Color.appIcon)
         }
 
         Text(downloadManager.currentFilename)
           .font(.subheadline.bold())
-          .foregroundStyle(.white)
+          .foregroundStyle(.primary)
           .lineLimit(1)
 
         ProgressView(value: downloadManager.progress)
@@ -103,12 +97,11 @@ struct DownloadStatusOverlay: View {
       } label: {
         Image(systemName: "xmark.circle.fill")
           .font(.title2)
-          .foregroundStyle(.white.opacity(0.4))
+          .foregroundStyle(.secondary).minimumTapTarget()
       }
     }
     .padding(14)
     .glassCard(cornerRadius: AppTheme.radiusM)
-    .environment(\.colorScheme, .dark)
     .padding(.horizontal)
   }
 }

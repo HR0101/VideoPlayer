@@ -28,9 +28,9 @@ struct RemoteAlbumListView: View {
                 List {
                     if let mixed = albums.first(where: { $0.name == "ALL VIDEOS" || $0.type == "mixed" }) {
                         Section("ライブラリ") {
-                            albumRow(album: mixed, icon: "square.stack.fill", color: .yellow)
+                            albumRow(album: mixed, icon: "square.stack.fill", color: .appTextSecondary)
                             if let allPhotos = albums.first(where: { $0.name == "ALL PHOTOS" }) {
-                                albumRow(album: allPhotos, icon: "photo.stack.fill", color: .orange)
+                                albumRow(album: allPhotos, icon: "photo.stack.fill", color: .appTextSecondary)
                             }
                         }
                     }
@@ -46,7 +46,7 @@ struct RemoteAlbumListView: View {
                     if !photoAlbumNodes.isEmpty {
                         Section("画像アルバム") {
                             ForEach(photoAlbumNodes) { node in
-                                NodeRowView(node: node, serverAddress: serverAddress, allAlbums: albums, icon: "photo.on.rectangle.fill", color: .orange)
+                                NodeRowView(node: node, serverAddress: serverAddress, allAlbums: albums, icon: "photo.on.rectangle.fill", color: .appTextSecondary)
                             }
                         }
                     }
@@ -56,7 +56,7 @@ struct RemoteAlbumListView: View {
                     if !videoAlbums.isEmpty {
                         Section("動画アルバム") {
                             ForEach(videoAlbums) { album in
-                                albumRow(album: album, icon: "folder.fill", color: .cyan)
+                                albumRow(album: album, icon: "folder.fill", color: .appTextSecondary)
                             }
                         }
                     }
@@ -66,9 +66,6 @@ struct RemoteAlbumListView: View {
             }
         }
         .navigationTitle(serverName)
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbarBackground(primaryDarkColor, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .refreshable {
             await fetchAlbumsFromServer()
         }

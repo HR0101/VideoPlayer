@@ -75,7 +75,7 @@ final class RemoteVariantPlayerViewModel: ObservableObject {
             return (video, url)
         }
 
-        self.group = SynchronizedRemotePlayerGroup(urls: playable.map(\.1))
+        self.group = SynchronizedRemotePlayerGroup(urls: playable.map(\.1), serverAddress: serverAddress)
         self.variants = playable.map { Variant(id: $0.0.id, title: $0.0.filename) }
         self.isAutoSwitching = RemoteVariantSettings.isAutoSwitchEnabled
         self.minInterval = RemoteVariantSettings.minInterval

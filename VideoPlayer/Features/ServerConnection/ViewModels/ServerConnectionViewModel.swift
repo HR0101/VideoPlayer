@@ -12,18 +12,34 @@ final class ServerConnectionViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var authRequired = false
 
-    private(set) var currentAddress: String?
+    private var fetchID = UUID()
+    @Published private(set) var currentAddress: String?
 
     func updateServer(_ newServer: DiscoveredServer?) {
+        if let address = currentAddress { _ = ServerAuth.takeDeletionPIN(for: address) }
         guard let newServer = newServer, let address = newServer.address else {
+            RemoteVideoListViewModel.invalidateAllMediaCache()
             self.server = nil
             self.albums = []
+            self.currentAddress = nil
+            fetchID = UUID()
+            isLoading = false
+            authRequired = false
+            ServerAuth.invalidateSession()
             return
         }
 
-        if self.server?.id != newServer.id || self.albums.isEmpty {
+        if currentAddress != address || self.server?.id != newServer.id || self.albums.isEmpty {
+            if self.currentAddress != address {
+                fetchID = UUID()
+                albums = []
+                ServerAuth.invalidateSession()
+            }
+            currentAddress = address
+            isLoading = true
             self.server = newServer
             Task {
+                guard self.server?.id == newServer.id else { return }
                 await fetchAlbums(serverAddress: address)
             }
         }
@@ -31,12 +47,18 @@ final class ServerConnectionViewModel: ObservableObject {
 
     func submitPIN(_ pin: String) {
         guard let address = currentAddress else { return }
+        ServerAuth.invalidateSession()
         ServerAuth.setPIN(pin, for: address)
         authRequired = false
         Task { await fetchAlbums(serverAddress: address) }
     }
 
     func fetchAlbums(serverAddress: String) async {
+        if currentAddress != serverAddress {
+            ServerAuth.invalidateSession()
+        }
+        let id = UUID()
+        fetchID = id
         currentAddress = serverAddress
         isLoading = true
         errorMessage = nil
@@ -49,17 +71,33 @@ final class ServerConnectionViewModel: ObservableObject {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: ServerAuth.request(url, address: serverAddress))
-            if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+            guard fetchID == id else { return }
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if http.statusCode == 401 {
+                RemoteVideoListViewModel.invalidateAllMediaCache()
                 self.authRequired = true
                 self.albums = []
                 self.isLoading = false
                 // サムネイルには Cache-Control（1時間）が付いているため、認証が無効になっても
                 // キャッシュ済み画像は表示され続けてしまう。認証切れを検知したこのタイミングで
-                // HTTPキャッシュを破棄し、「締め出されたのに画像だけ見える」状態を防ぐ。
-                URLCache.shared.removeAllCachedResponses()
+                // Cookie と HTTP キャッシュを破棄し、「締め出されたのに画像だけ見える」状態を防ぐ。
+                ServerAuth.invalidateSession()
                 return
             }
             self.authRequired = false
+            // PIN 有効サーバー向けに POST /login で HttpOnly Cookie を確立し、
+            // AsyncImage / AVPlayer の認証をアルバム表示前に完了させる。
+            guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let authenticated = await ServerAuth.establishSession(for: serverAddress) {
+              self.fetchID == id
+            }
+            guard fetchID == id else { return }
+            guard authenticated else {
+              albums = []
+              isLoading = false
+              errorMessage = "動画の認証に失敗しました．接続とPINを確認して再試行してください．"
+              return
+            }
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             self.albums = try decoder.decode([RemoteAlbumInfo].self, from: data)
@@ -67,6 +105,7 @@ final class ServerConnectionViewModel: ObservableObject {
                 await PlaybackSyncService.shared.connect(serverAddress: serverAddress)
             }
         } catch {
+            guard fetchID == id else { return }
             errorMessage = "サーバーアルバムの取得に失敗しました。"
         }
         isLoading = false

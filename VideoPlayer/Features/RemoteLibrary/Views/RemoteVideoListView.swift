@@ -19,12 +19,6 @@ struct RemoteVideoListView: View {
         let startTime: Double?
     }
 
-    private struct ShortsShelfItem: Identifiable {
-        let id: String
-        let frameKey: String
-        let video: RemoteVideoInfo
-    }
-
     private let shortsMaxDuration: Double = 60
 
     let serverName: String
@@ -35,15 +29,13 @@ struct RemoteVideoListView: View {
     var initialStartTime: Double? = nil
     var isPresentedFromShorts: Bool = false
     
+    @EnvironmentObject private var connection: ServerConnectionViewModel
     @EnvironmentObject var navState: AppNavigationState
     @EnvironmentObject var appSettings: AppSettings
     @EnvironmentObject var remoteControlViewModel: RemoteControlViewModel
     
     @StateObject private var viewModel = RemoteVideoListViewModel()
     @State private var showEmptyMessage = false
-    @State private var centeredVideoIDInFeed: String? = nil
-    @State private var centeredShortIDByShelf: [String: String] = [:]
-    
     @State private var videoToPlay: RemoteVideoInfo?
     @State private var playingVideoID: String?
     @State private var isPlayerMinimized: Bool = false
@@ -127,13 +119,13 @@ struct RemoteVideoListView: View {
                     if viewModel.isLoading {
                         VStack(spacing: 20) {
                             ProgressView().scaleEffect(1.5).tint(accentGlowColor)
-                            Text("読み込み中...").foregroundColor(.white.opacity(0.8)).font(.headline)
+                            Text("読み込み中...").foregroundColor(.secondary).font(.headline)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if showEmptyMessage && videos.isEmpty && (viewModel.errorMessage == nil || isVirtualAlbum) {
+                    } else if albumID != "HOME" && showEmptyMessage && videos.isEmpty && (viewModel.errorMessage == nil || isVirtualAlbum) {
                         VStack(spacing: 16) {
-                            Image(systemName: "film.circle").font(.system(size: 64)).foregroundColor(.white.opacity(0.3))
-                            Text(isVirtualAlbum ? "メディアがありません" : "動画がありません").font(.title3.weight(.medium)).foregroundColor(.white.opacity(0.6))
+                            Image(systemName: "film.circle").font(.system(size: 64)).foregroundColor(.secondary)
+                            Text(isVirtualAlbum ? "メディアがありません" : "動画がありません").font(.title3.weight(.medium)).foregroundColor(.secondary)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
@@ -146,7 +138,7 @@ struct RemoteVideoListView: View {
                             } else if albumID == "SHORTS_FAVORITES" {
                                 shortsFavoritesGrid(width: geo.size.width)
                             } else if albumID == "HOME" {
-                                homeFeedList(width: geo.size.width)
+                                homeFeedList
                             } else {
                                 if isListViewMode { videoList } else { videoGrid(width: geo.size.width) }
                             }
@@ -154,43 +146,24 @@ struct RemoteVideoListView: View {
                     }
                 }
                 
-                if let error = viewModel.errorMessage, !isVirtualAlbum {
-                    VStack {
-                        Spacer()
-                        HStack(spacing: 12) {
-                            Text(error)
-                                .font(.subheadline)
-                                .foregroundColor(.white)
-                                .lineLimit(3)
-                            Spacer(minLength: 0)
-                            Button {
-                                Haptics.light()
-                                Task { await fetchVideosFromServer() }
-                            } label: {
-                                Text("再試行")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color.white.opacity(0.25))
-                                    .clipShape(Capsule())
-                            }
-                            Button {
-                                viewModel.errorMessage = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.title3)
-                                    .foregroundColor(.white.opacity(0.8))
-                            }
-                            .accessibilityLabel("エラーを閉じる")
-                        }
-                        .padding()
-                        .background(Color.red.opacity(0.85))
-                        .cornerRadius(12)
-                        .padding()
-                    }
+                if let error = viewModel.errorMessage {
+                  VStack {
+                    Spacer()
+                    ArkErrorBanner(message: error, actionTitle: "再試行") {
+                      Task { await fetchVideosFromServer(forceRefresh: true) }
+                    }.padding()
+                  }
                 }
-                
+
+                if albumID == "SHORTS", videos.isEmpty {
+                  VStack {
+                    HStack {
+                      Spacer()
+                      Button("閉じる") { navState.isShowingShorts = false }.minimumTapTarget()
+                    }
+                    Spacer()
+                  }.padding()
+                }
                 if isUploading {
                     ZStack {
                         Color.black.opacity(0.6).ignoresSafeArea()
@@ -199,7 +172,7 @@ struct RemoteVideoListView: View {
                                 Circle().stroke(Color.white.opacity(0.2), lineWidth: 4).frame(width: 56, height: 56)
                                 ProgressView().scaleEffect(1.4).tint(accentGlowColor)
                             }
-                            Text("サーバーへアップロード中…").foregroundColor(.white).font(.headline.weight(.medium)).tracking(1.0)
+                            Text("サーバーへアップロード中…").foregroundColor(.primary).font(.headline.weight(.medium)).tracking(1.0)
                         }
                         .padding(40)
                         .glassCard(cornerRadius: 28)
@@ -248,11 +221,12 @@ struct RemoteVideoListView: View {
                 }
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isSelectionMode)
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $viewModel.searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "検索")
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbarBackground(Color.appDarkBackground, for: .navigationBar)
+        .arkAnimation(ArkMotion.standard, value: isSelectionMode)
+        .navigationTitle(allServerAlbums.first { $0.id == albumID }?.libraryTitle ?? serverName)
+        .navigationBarTitleDisplayMode(albumID == "HOME" ? .large : .inline)
+        // 選択中は左上に「すべて選択」を置くので、戻るボタンは隠す（並ぶと窮屈）。
+        .navigationBarBackButtonHidden(isSelectionMode)
+        .searchable(text: $viewModel.searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "ライブラリを検索")
         .toolbar(shouldHideNavigationBar ? .hidden : .visible, for: .navigationBar)
         .toolbar((videoToPlay != nil && !isPlayerMinimized) || (albumID == "SHORTS" && isShortsPlaying) ? .hidden : .automatic, for: .tabBar)
         .fullScreenCover(isPresented: $showShortsFavoritesPlayer) {
@@ -265,81 +239,82 @@ struct RemoteVideoListView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text(isSelectionMode ? "\(selectedVideoIDs.count)件選択" : serverName)
-                    .font(.headline)
-                    .foregroundColor(.white)
+              if isSelectionMode { Text("\(selectedVideoIDs.count)件選択").font(.headline) }
             }
-            
             ToolbarItem(placement: .navigationBarLeading) {
                 if isSelectionMode {
                     Button(selectedVideoIDs.count == videos.count ? "選択解除" : "すべて選択") {
                         if selectedVideoIDs.count == videos.count { selectedVideoIDs.removeAll() } else { selectedVideoIDs = Set(videos.map { $0.id }) }
-                    }.foregroundColor(accentGlowColor)
+                    }
                 }
             }
             
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if isSelectionMode {
                     Button("完了") { isSelectionMode = false; selectedVideoIDs.removeAll() }
-                        .font(.body.weight(.bold))
-                        .foregroundColor(accentGlowColor)
+                        .font(.body.weight(.semibold))
                 } else {
-                    if !isVirtualAlbum {
-                        Button(action: { showUploadSourceMenu = true }) {
-                            Image(systemName: "icloud.and.arrow.up").foregroundColor(accentGlowColor)
-                        }
-                        .accessibilityLabel("メディアを追加")
-                        .confirmationDialog("メディアを追加", isPresented: $showUploadSourceMenu, titleVisibility: .visible) {
-                            Button("写真アプリから選ぶ") { showPhotoPicker = true }
-                            Button("ファイルアプリから選ぶ") { showDocumentPicker = true }
-                            Button("キャンセル", role: .cancel) {}
-                        }
-                    }
-
-                    if albumID != "HOME" {
-                        Button(action: { withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { isListViewMode.toggle() } }) {
-                            Image(systemName: isListViewMode ? "square.grid.2x2" : "list.bullet")
-                                .foregroundColor(accentGlowColor)
-                        }
-                        .accessibilityLabel(isListViewMode ? "グリッド表示に切り替え" : "リスト表示に切り替え")
-                    }
-
-                    Button(action: { withAnimation { isSelectionMode = true } }) { Text("選択").foregroundColor(accentGlowColor) }.disabled(videos.isEmpty)
-
-                    // 並び替えと差分探しは1つのメニューにまとめる。
-                    // ナビゲーションバーの右側はボタンを増やすほど詰まり、入り切らないぶんは
-                    // 黙って切り落とされる（画面の狭い端末で「押せるはずのものが出てこない」になる）。
-                    if !isVirtualAlbum {
+                    if albumID == "HOME" {
+                      Button(action: showShorts) { Label("ショート", systemImage: "flame.fill") }
+                    } else {
                         Menu {
-                            if sortedAndFilteredVideos.filter({ !$0.isPhoto }).count >= 2 {
-                                Button {
-                                    showVariantFinder = true
-                                } label: {
-                                    Label("差分動画を探す", systemImage: "rectangle.on.rectangle.angled")
-                                }
+                            Button("選択") { withArkAnimation { isSelectionMode = true } }
+                              .disabled(videos.isEmpty)
+                            Button {
+                                withArkAnimation(ArkMotion.snappy) { isListViewMode.toggle() }
+                            } label: {
+                                Label(isListViewMode ? "グリッド表示" : "リスト表示",
+                                      systemImage: isListViewMode ? "square.grid.2x2" : "list.bullet")
                             }
-                            Picker("並び替え", selection: sortOrderBinding) {
-                                ForEach(RemoteSortOrder.allCases) { order in
-                                    Text(order.rawValue).tag(order)
-                                }
-                            }
-                        } label: { Image(systemName: "ellipsis.circle").foregroundColor(accentGlowColor) }
-                            .accessibilityLabel("並び替え・差分動画を探す")
-                    }
 
-                    if albumID != "SHORTS" && albumID != "HOME" {
-                        Button(action: {
-                            if let video = sortedAndFilteredVideos.filter({ isShortVideo($0) }).randomElement() {
-                                openShortsPlayer(video: video, startTime: nil)
+                            if !isVirtualAlbum {
+                                Button { showUploadSourceMenu = true } label: {
+                                    Label("メディアを追加", systemImage: "icloud.and.arrow.up")
+                                }
                             }
-                        }) {
-                            Image(systemName: "flame.fill").foregroundColor(.cyan)
+
+                            if albumID != "SHORTS" {
+                                Button {
+                                    if let video = sortedAndFilteredVideos.filter({ isShortVideo($0) }).randomElement() {
+                                        openShortsPlayer(video: video, startTime: nil)
+                                    }
+                                } label: {
+                                    Label("ランダムでショートを再生", systemImage: "flame")
+                                }
+                                .disabled(sortedAndFilteredVideos.filter { isShortVideo($0) }.isEmpty)
+                            }
+
+                            if !isVirtualAlbum {
+                                if sortedAndFilteredVideos.filter({ !$0.isPhoto }).count >= 2 {
+                                    Button {
+                                        showVariantFinder = true
+                                    } label: {
+                                        Label("差分動画を探す", systemImage: "rectangle.on.rectangle.angled")
+                                    }
+                                }
+                                // 並び順は項目が多いので、サブメニューにまとめてメニュー全体を短く保つ。
+                                Menu {
+                                    Picker("並び替え", selection: sortOrderBinding) {
+                                        ForEach(RemoteSortOrder.allCases) { order in
+                                            Text(order.rawValue).tag(order)
+                                        }
+                                    }
+                                } label: {
+                                    Label("並び替え", systemImage: "arrow.up.arrow.down")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
                         }
-                        .disabled(sortedAndFilteredVideos.filter { isShortVideo($0) }.isEmpty)
-                        .accessibilityLabel("ランダムでショートを再生")
+                        .accessibilityLabel("その他の操作")
                     }
                 }
             }
+        }
+        .confirmationDialog("メディアを追加", isPresented: $showUploadSourceMenu, titleVisibility: .visible) {
+            Button("写真アプリから選ぶ") { showPhotoPicker = true }
+            Button("ファイルアプリから選ぶ") { showDocumentPicker = true }
+            Button("キャンセル", role: .cancel) {}
         }
         .fullScreenCover(isPresented: $showVariantFinder) {
             RemoteVariantFinderView(
@@ -347,6 +322,13 @@ struct RemoteVideoListView: View {
                 albumID: albumID,
                 videos: sortedAndFilteredVideos.filter { !$0.isPhoto }
             )
+        }
+        .sheet(isPresented: $viewModel.needsStepUp) { PINAuthSheet(stepUp: true) }
+        .onChange(of: viewModel.sessionExpired) { _, expired in
+          guard expired, connection.currentAddress == serverAddress else { return }
+          navState.isShowingShorts = false
+          navState.selectedTab = .home
+          Task { await connection.fetchAlbums(serverAddress: serverAddress) }
         }
         .sheet(isPresented: $showMoveTargetSheet) { moveTargetSheet }
         .sheet(isPresented: $showPhotoPicker) { ServerPhotoPicker { items in handlePickedMedia(items: items) } }
@@ -405,8 +387,11 @@ struct RemoteVideoListView: View {
         .sheet(item: $videoForInfoSheet) { video in VideoInfoSheetView(video: video, serverAddress: serverAddress, downloadManager: downloadManager) }
         .task { 
             if let initial = initialVideoToPlay, albumID != "SHORTS" {
-                videoToPlay = initial
-                playingVideoID = initial.id
+                if initial.isPhoto { photoToView = initial }
+                else {
+                  videoToPlay = initial
+                  playingVideoID = initial.id
+                }
             }
             if videos.isEmpty { await fetchVideosFromServer() }
             lastPlayedID = PlaybackHistoryManager.shared.getLastPlayedID()
@@ -445,28 +430,26 @@ struct RemoteVideoListView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 14) {
                     Button(action: { Haptics.warning(); deleteSelectedVideos() }) {
-                        Label("\(selectedVideoIDs.count)件削除", systemImage: "trash.fill")
-                            .font(.subheadline.weight(.bold))
+                        Label("\(selectedVideoIDs.count)件削除", systemImage: "trash")
+                            .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(selectionButtonBackground(enabled: !selectedVideoIDs.isEmpty, colors: [.red, .red.opacity(0.75)]))
-                            .foregroundStyle(selectedVideoIDs.isEmpty ? Color.appTextTertiary : .white)
+                            .background(selectionButtonBackground(enabled: !selectedVideoIDs.isEmpty, color: .appHeart))
+                            .foregroundStyle(selectedVideoIDs.isEmpty ? Color.appTextTertiary : Color.appOnDestructive)
                             .clipShape(Capsule())
-                            .shadow(color: selectedVideoIDs.isEmpty ? .clear : Color.red.opacity(0.3), radius: 8, x: 0, y: 4)
                     }
                     .buttonStyle(PressableCardStyle(scale: 0.97))
                     .disabled(selectedVideoIDs.isEmpty)
 
                     if !isVirtualAlbum {
                         Button(action: { Haptics.light(); showMoveTargetSheet = true }) {
-                            Label("移動", systemImage: "folder.fill")
-                                .font(.subheadline.weight(.bold))
+                            Label("移動", systemImage: "folder")
+                                .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 14)
-                                .background(selectedVideoIDs.isEmpty ? AnyShapeStyle(Color.white.opacity(0.08)) : AnyShapeStyle(AppTheme.goldGradient))
-                                .foregroundStyle(selectedVideoIDs.isEmpty ? Color.appTextTertiary : Color.appDarkBackground)
+                                .background(selectionButtonBackground(enabled: !selectedVideoIDs.isEmpty, color: .appGold))
+                                .foregroundStyle(selectedVideoIDs.isEmpty ? Color.appTextTertiary : Color.appOnBlueAccent)
                                 .clipShape(Capsule())
-                                .shadow(color: selectedVideoIDs.isEmpty ? .clear : accentGlowColor.opacity(0.3), radius: 8, x: 0, y: 4)
                         }
                         .buttonStyle(PressableCardStyle(scale: 0.97))
                         .disabled(selectedVideoIDs.isEmpty)
@@ -475,17 +458,15 @@ struct RemoteVideoListView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
             }
-            .background(.ultraThinMaterial)
-            .overlay(Rectangle().frame(height: 0.5).foregroundColor(Color.white.opacity(0.1)), alignment: .top)
+            .background(Color.appDarkSurface)
+            .overlay(Rectangle().frame(height: 0.5).foregroundStyle(Color.appSeparator), alignment: .top)
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    private func selectionButtonBackground(enabled: Bool, colors: [Color]) -> AnyShapeStyle {
-        if enabled {
-            return AnyShapeStyle(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
-        }
-        return AnyShapeStyle(Color.white.opacity(0.08))
+    /// 選択バーのボタンの地。選べるときは単色の塗り、選べないときは控えめな灰色。
+    private func selectionButtonBackground(enabled: Bool, color: Color) -> AnyShapeStyle {
+        AnyShapeStyle(enabled ? color : Color.appControl)
     }
 
     // MARK: - ランダム再生機能
@@ -508,11 +489,6 @@ struct RemoteVideoListView: View {
             LazyVGrid(columns: adaptiveGridColumns(for: width), spacing: 8) {
                 ForEach(sortedAndFilteredVideos) { video in
                     thumbnailCell(for: video)
-                        .scrollTransition(.animated(.spring(response: 0.4, dampingFraction: 0.8))) { content, phase in
-                            content
-                                .opacity(phase.isIdentity ? 1 : 0.5)
-                                .scaleEffect(phase.isIdentity ? 1 : 0.92)
-                        }
                 }
             }
             .padding(.horizontal, 12)
@@ -528,11 +504,6 @@ struct RemoteVideoListView: View {
             LazyVStack(spacing: 12) {
                 ForEach(sortedAndFilteredVideos) { video in
                     listRow(for: video)
-                        .scrollTransition(.animated(.spring(response: 0.4, dampingFraction: 0.8))) { content, phase in
-                            content
-                                .opacity(phase.isIdentity ? 1 : 0.5)
-                                .scaleEffect(phase.isIdentity ? 1 : 0.96)
-                        }
                 }
             }
             .padding(.vertical, 16)
@@ -541,266 +512,80 @@ struct RemoteVideoListView: View {
         .refreshable { await fetchVideosFromServer(forceRefresh: true) }
     }
     
-    // MARK: - ホームフィード（YouTube風 大きなサムネイル）
-    private func homeFeedList(width: CGFloat) -> some View {
-        let shorts = sortedAndFilteredVideos.filter { isShortVideo($0) }
-        
-        return ScrollView {
-            LazyVStack(spacing: 32) {
-                let enumeratedVideos = Array(sortedAndFilteredVideos.enumerated())
-                ForEach(enumeratedVideos, id: \.element.id) { index, video in
-                    homeFeedRow(for: video, width: width)
-                        .scrollTransition(.animated(.spring(response: 0.4, dampingFraction: 0.8))) { content, phase in
-                            content
-                                .opacity(phase.isIdentity ? 1 : 0.5)
-                                .scaleEffect(phase.isIdentity ? 1 : 0.95)
-                        }
-                    
-                    if isShortsShelfIndex(index) && !shorts.isEmpty {
-                        shortsShelf(shorts: getStableShorts(for: index, from: shorts), width: width, shelfID: "shelf-\(index)")
-                    }
+    private var homeFeedList: some View {
+      let recent = sortedAndFilteredVideos
+      let shorts = recent.lazy.filter { isShortVideo($0) }.prefix(16)
+      return ScrollView {
+        LazyVStack(alignment: .leading, spacing: 20) {
+          HStack(alignment: .top, spacing: 12) {
+            shortcut("ショート", "縦スワイプで連続再生", "flame.fill", .orange) { showShorts() }
+            shortcut("オフライン", "保存済みの動画", "arrow.down.circle.fill", .accentColor) { navState.selectedTab = .offline }
+          }
+          if !shorts.isEmpty {
+            Text("ショートで視聴").font(.title2.bold())
+            ScrollView(.horizontal) {
+              LazyHStack(spacing: 12) {
+                ForEach(Array(shorts)) { video in
+                  Button { openShortsPlayer(video: video) } label: {
+                    homeThumbnail(video, ratio: 2.0 / 3).frame(width: 144)
+                  }
+                  .buttonStyle(PressableCardStyle())
+                  .accessibilityLabel(video.filename.cleanVideoTitle)
                 }
-                
-                // If there are less than 2 videos, display shorts shelf at the end
-                if enumeratedVideos.count <= 1 && !shorts.isEmpty {
-                    shortsShelf(shorts: getStableShorts(for: 1, from: shorts), width: width, shelfID: "shelf-end")
+              }
+            }.scrollIndicators(.hidden)
+          }
+          Text("最近の動画").font(.title2.bold())
+          if recent.isEmpty {
+            ArkEmptyStateView(icon: "film", title: "動画が見つかりません", actionTitle: "ファイルを開く") {
+              navState.selectedTab = .album
+            }
+          }
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: 12)], alignment: .leading, spacing: 20) {
+            ForEach(recent) { video in
+              Button { handleVideoTap(video) } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                  homeThumbnail(video, ratio: 16.0 / 9)
+                  Text(video.filename.cleanVideoTitle).font(.subheadline.weight(.medium))
+                    .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                  Text(video.importDate, style: .date).font(.caption).foregroundStyle(.secondary)
                 }
+              }
+              .buttonStyle(PressableCardStyle())
+              .contextMenu { videoContextMenu(video) }
             }
-            .padding(.vertical, 16)
-            .padding(.bottom, isSelectionMode ? 100 : 0)
-        }
-        .onPreferenceChange(FeedVideoFrameKey.self) { frames in
-            let screenCenter = UIScreen.main.bounds.height / 2
-            var closestID: String? = nil
-            var minDistance: CGFloat = .infinity
-            for (id, frame) in frames {
-                let dist = abs(frame.midY - screenCenter)
-                if dist < minDistance && dist < frame.height * 0.8 {
-                    minDistance = dist
-                    closestID = id
-                }
-            }
-            if centeredVideoIDInFeed != closestID {
-                centeredVideoIDInFeed = closestID
-            }
-        }
-        .refreshable { await fetchVideosFromServer(forceRefresh: true) }
-    }
-    
-    private func getStableShorts(for shelfIndex: Int, from allShorts: [RemoteVideoInfo]) -> [RemoteVideoInfo] {
-        let sorted = allShorts.filter { isShortVideo($0) }.sorted {
-            let hash0 = UInt(bitPattern: $0.id.hashValue ^ shelfIndex.hashValue)
-            let hash1 = UInt(bitPattern: $1.id.hashValue ^ shelfIndex.hashValue)
-            return hash0 < hash1
-        }
-        
-        var selected = [RemoteVideoInfo]()
-        
-        // おすすめショート棚は，実際にショートとして再生する動画だけに限定する。
-        selected.append(contentsOf: sorted.prefix(15))
-        
-        // 棚ごとにもう一度安定したハッシュで並び替えて返す。
-        return selected.sorted {
-            let hash0 = UInt(bitPattern: $0.id.hashValue ^ (shelfIndex.hashValue &* 2))
-            let hash1 = UInt(bitPattern: $1.id.hashValue ^ (shelfIndex.hashValue &* 2))
-            return hash0 < hash1
-        }
+          }
+        }.padding()
+      }
+      .refreshable { await fetchVideosFromServer(forceRefresh: true) }
     }
 
-    private func isShortsShelfIndex(_ index: Int) -> Bool {
-        if index == 1 { return true }
-        if index < 1 { return false }
-        
-        var currentIndex = 1
-        var seed = 12345
-        while currentIndex < index {
-            seed = (seed &* 1103515245) &+ 12345
-            let step = 4 + (abs(seed) % 7) // 4 to 10
-            currentIndex += step
-            if currentIndex == index { return true }
-        }
-        return false
+    private func showShorts() {
+      navState.targetShortsVideo = nil
+      navState.isShowingShorts = true
     }
-    
-    @ViewBuilder
-    private func shortsShelf(shorts: [RemoteVideoInfo], width: CGFloat, shelfID: String) -> some View {
-        let items = shortsShelfItems(shorts: shorts, shelfID: shelfID)
-        let videoIDByFrameKey = Dictionary(uniqueKeysWithValues: items.map { ($0.frameKey, $0.video.id) })
 
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 8) {
-                Image(systemName: "flame.fill").foregroundColor(.cyan)
-                Text("おすすめショート")
-                    .font(.title3.weight(.bold))
-                    .foregroundColor(.white)
-            }
-            .padding(.horizontal, 16)
-            
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(items) { item in
-                        Button {
-                            #if DEBUG
-                            print("ShortsCardTap shelf=\(shelfID) key=\(item.frameKey) tappedID=\(item.video.id) title=\(item.video.filename)")
-                            #endif
-                            Haptics.light()
-                            openShortsPlayer(video: item.video, playbackKey: item.frameKey)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Group {
-                                    if centeredShortIDByShelf[shelfID] == item.video.id {
-                                        FeedInlinePlayerView(video: item.video, serverAddress: serverAddress, width: 140, isOverlayActive: videoToPlay != nil || shortsLaunchRequest != nil, playbackKey: item.frameKey)
-                                            .id(item.frameKey)
-                                            .frame(width: 140, height: 250)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                                            .allowsHitTesting(false)
-                                    } else {
-                                        RemoteVideoThumbnailView(
-                                            thumbnailURL: ServerAuth.mediaURL(address: serverAddress, path: "/thumbnail/\(item.video.id)", query: [URLQueryItem(name: "original", value: "true")]),
-                                            duration: item.video.duration,
-                                            contentMode: .fill,
-                                            forceSquare: false
-                                        )
-                                        .id(item.frameKey)
-                                        .frame(width: 140, height: 250)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .allowsHitTesting(false)
-                                    }
-                                }
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-                                )
-                                
-                                Text(item.video.filename.cleanVideoTitle)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundColor(.white)
-                                    .lineLimit(2)
-                                    .frame(width: 140, alignment: .leading)
-                            }
-                            .frame(width: 140, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .id(item.id)
-                        .background(GeometryReader { geo in
-                            Color.clear.preference(key: ShortsVideoFrameKey.self, value: [item.frameKey: geo.frame(in: .global)])
-                        })
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-            .contentShape(Rectangle())
-            .onPreferenceChange(ShortsVideoFrameKey.self) { frames in
-                let screenBounds = UIScreen.main.bounds
-                let screenCenterX = screenBounds.width / 2
-                let screenCenterY = screenBounds.height / 2
-                var closestID: String? = nil
-                var minDistance: CGFloat = .infinity
-                for (key, frame) in frames {
-                    let horizontalDistance = abs(frame.midX - screenCenterX)
-                    let verticalDistance = abs(frame.midY - screenCenterY)
-                    let isVerticallyActive = frame.intersects(screenBounds) && verticalDistance < frame.height * 0.9
-                    if isVerticallyActive && horizontalDistance < minDistance && horizontalDistance < 140 * 1.5 {
-                        minDistance = horizontalDistance
-                        closestID = videoIDByFrameKey[key]
-                    }
-                }
-                if centeredShortIDByShelf[shelfID] != closestID {
-                    centeredShortIDByShelf[shelfID] = closestID
-                }
-            }
-        }
-        .padding(.vertical, 20)
-        .background(
-            Color.white.opacity(0.03)
-                .overlay(Rectangle().frame(height: 1).foregroundColor(Color.white.opacity(0.05)), alignment: .top)
-                .overlay(Rectangle().frame(height: 1).foregroundColor(Color.white.opacity(0.05)), alignment: .bottom)
+    private func homeThumbnail(_ video: RemoteVideoInfo, ratio: CGFloat) -> some View {
+      Color.clear.aspectRatio(ratio, contentMode: .fit).overlay {
+        RemoteVideoThumbnailView(
+          thumbnailURL: ServerAuth.mediaURL(address: serverAddress, path: "/thumbnail/\(video.id)"),
+          duration: video.duration, forceSquare: false
         )
+      }.clipShape(RoundedRectangle(cornerRadius: ArkTheme.radiusM))
     }
 
-    @ViewBuilder
-    private func homeFeedRow(for video: RemoteVideoInfo, width: CGFloat) -> some View {
-        let isLastPlayed = video.id == lastPlayedID
-        VStack(alignment: .leading, spacing: 12) {
-            ZStack(alignment: .topTrailing) {
-                if centeredVideoIDInFeed == video.id {
-                    FeedInlinePlayerView(video: video, serverAddress: serverAddress, width: width, isOverlayActive: videoToPlay != nil || shortsLaunchRequest != nil)
-                        .frame(width: width, height: width * 9 / 16)
-                        .clipped()
-                } else {
-                    RemoteVideoThumbnailView(thumbnailURL: ServerAuth.mediaURL(address: serverAddress, path: "/thumbnail/\(video.id)", query: [URLQueryItem(name: "original", value: "true")]), duration: video.duration, contentMode: .fill, forceSquare: false)
-                        .frame(width: width, height: width * 9 / 16)
-                        .clipped()
-                        .overlay(
-                            Rectangle().stroke(isLastPlayed ? accentGlowColor : Color.clear, lineWidth: isLastPlayed ? 3 : 0)
-                        )
-                }
-                
-                Color.clear
-                    .frame(width: width, height: width * 9 / 16)
-                    .background(GeometryReader { geo in
-                        Color.clear.preference(key: FeedVideoFrameKey.self, value: [video.id: geo.frame(in: .global)])
-                    })
-            }
-            .overlay(alignment: .topLeading) {
-                if favorites.isFavorite(video.id) {
-                    Image(systemName: "heart.fill")
-                        .font(.body)
-                        .foregroundColor(.pink)
-                        .padding(8)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Circle())
-                        .padding(12)
-                }
-            }
-            
-            HStack(alignment: .top, spacing: 12) {
-                Button(action: {
-                    if let pid = video.parentAlbumID, let _ = allServerAlbums.first(where: { $0.id == pid }) {
-                        selectedAlbumIDForNav = pid
-                        showAlbumNav = true
-                    }
-                }) {
-                    Circle()
-                        .fill(Color.white.opacity(0.1))
-                        .frame(width: 40, height: 40)
-                        .overlay(
-                            Image(systemName: video.isPhoto ? "photo" : "play.tv.fill")
-                                .font(.system(size: 16))
-                                .foregroundColor(.white.opacity(0.8))
-                        )
-                }
-                .buttonStyle(PlainButtonStyle())
-                
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(video.filename.cleanVideoTitle)
-                        .font(.body.weight(.semibold))
-                        .foregroundColor(.white)
-                        .lineLimit(2)
-                    
-                    HStack(spacing: 6) {
-                        let albumName = allServerAlbums.first(where: { $0.id == video.parentAlbumID })?.name ?? serverName
-                        Text(albumName)
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.6))
-                        Text("•")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.4))
-                        Text(video.importDate, style: .date)
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.6))
-                    }
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16)
+    private func shortcut(_ title: String, _ subtitle: String, _ symbol: String, _ tint: Color, action: @escaping () -> Void) -> some View {
+      Button(action: action) {
+        VStack(alignment: .leading, spacing: 6) {
+          Image(systemName: symbol).foregroundStyle(tint).font(.title2)
+          Text(title).font(.headline)
+          Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
         }
-        .contentShape(Rectangle())
-        .onTapGesture { handleVideoTap(video) }
-        .contextMenu { videoContextMenu(video) }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(14).glassCard()
+      }.buttonStyle(PressableCardStyle())
     }
-    
+
     // MARK: - グリッド用のセル
     @ViewBuilder
     private func thumbnailCell(for video: RemoteVideoInfo) -> some View {
@@ -821,8 +606,8 @@ struct RemoteVideoListView: View {
         .overlay(alignment: .topLeading) {
             if favorites.isFavorite(video.id) {
                 Image(systemName: "heart.fill")
-                    .font(.caption).foregroundColor(.pink)
-                    .padding(6).background(.ultraThinMaterial).clipShape(Circle()).padding(8)
+                    .font(.caption).foregroundColor(.appHeart)
+                    .padding(6).background(Color.black.opacity(0.5)).clipShape(Circle()).padding(8)
             }
         }
         .contentShape(Rectangle())
@@ -852,44 +637,31 @@ struct RemoteVideoListView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(video.filename.cleanVideoTitle)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(.primary)
                     .lineLimit(2)
                 
                 Text(video.importDate, style: .date)
                     .font(.caption)
-                    .foregroundColor(.white.opacity(0.6))
+                    .foregroundColor(.secondary)
                     
-                if !video.isPhoto {
-                    HStack(spacing: 4) {
-                        Image(systemName: "film.fill").font(.system(size: 10))
-                        Text("Video").font(.caption2.weight(.medium))
-                    }
-                    .foregroundColor(accentGlowColor.opacity(0.9))
-                } else {
-                    HStack(spacing: 4) {
-                        Image(systemName: "photo.fill").font(.system(size: 10))
-                        Text("Photo").font(.caption2.weight(.medium))
-                    }
-                    .foregroundColor(Color.orange.opacity(0.9))
-                }
+                Label(video.isPhoto ? "写真" : "動画", systemImage: video.isPhoto ? "photo" : "film")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.appTextSecondary)
             }
             Spacer()
 
             if favorites.isFavorite(video.id) {
                 Image(systemName: "heart.fill")
                     .font(.subheadline)
-                    .foregroundColor(.pink)
+                    .foregroundColor(.appHeart)
             }
 
             Image(systemName: "chevron.right")
                 .font(.subheadline)
-                .foregroundColor(Color.white.opacity(0.2))
+                .foregroundStyle(Color.appTextTertiary)
         }
         .padding(12)
-        .background(.ultraThinMaterial)
-        .cornerRadius(20)
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
-        .shadow(color: Color.black.opacity(0.2), radius: 8, x: 0, y: 4)
+        .glassCard(cornerRadius: AppTheme.radiusM)
         .padding(.horizontal, 16)
         .contentShape(Rectangle())
         .opacity(isSelectionMode && selectedVideoIDs.contains(video.id) ? 0.7 : 1.0)
@@ -910,7 +682,7 @@ struct RemoteVideoListView: View {
                 playingVideoID = video.id
                 PlaybackHistoryManager.shared.saveLastPlayed(id: video.id)
                 videoToPlay = video
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                withArkAnimation(ArkMotion.snappy) {
                     isPlayerMinimized = false
                 }
             }
@@ -934,17 +706,6 @@ struct RemoteVideoListView: View {
     private func shortsLaunchPlaylist(startingWith video: RemoteVideoInfo) -> [RemoteVideoInfo] {
         let baseVideos = uniqueVideosByID(sortedAndFilteredVideos).filter { isShortVideo($0) && $0.id != video.id }
         return [video] + baseVideos
-    }
-
-    private func shortsShelfItems(shorts: [RemoteVideoInfo], shelfID: String) -> [ShortsShelfItem] {
-        uniqueVideosByID(shorts).enumerated().map { index, video in
-            let frameKey = shortsFrameKey(shelfID: shelfID, index: index, videoID: video.id)
-            return ShortsShelfItem(id: frameKey, frameKey: frameKey, video: video)
-        }
-    }
-
-    private func shortsFrameKey(shelfID: String, index: Int, videoID: String) -> String {
-        "\(shelfID)#\(index)#\(videoID)"
     }
 
     private func uniqueVideosByID(_ source: [RemoteVideoInfo]) -> [RemoteVideoInfo] {
@@ -975,7 +736,7 @@ struct RemoteVideoListView: View {
             let fav = favorites.isFavorite(video.id)
             Label(fav ? "お気に入りから削除" : "お気に入りに追加", systemImage: fav ? "heart.slash" : "heart")
         }
-        Button { if let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)") { downloadManager.startDownload(url: url, filename: video.filename, isPhoto: video.duration == 0) } } label: { Label("保存", systemImage: "square.and.arrow.down") }
+        Button { if let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)") { downloadManager.startDownload(url: url, serverAddress: serverAddress, filename: video.filename, isPhoto: video.duration == 0) } } label: { Label("保存", systemImage: "square.and.arrow.down") }
 
         if albumID == "FAVORITES" {
             Button(role: .destructive) {
@@ -1003,7 +764,7 @@ struct RemoteVideoListView: View {
             )
             if didOpen {
                 Haptics.medium()
-                navState.selectedTab = 3
+                navState.isShowingRemote = true
             }
         }
     }
@@ -1012,17 +773,14 @@ struct RemoteVideoListView: View {
         NavigationView {
             List(allServerAlbums.filter { $0.id != albumID }) { album in
                 Button(action: { showMoveTargetSheet = false; executeMove(to: album.id) }) {
-                    HStack { Image(systemName: album.type == "photo" ? "photo.on.rectangle.fill" : "folder.fill").foregroundColor(accentGlowColor); Text(album.name).foregroundColor(.white) }
+                    HStack { Image(systemName: album.type == "photo" ? "photo.on.rectangle.fill" : "folder.fill").foregroundColor(Color.appTextSecondary); Text(album.name).foregroundColor(.primary) }
                 }
                 .listRowBackground(Color.white.opacity(0.05))
             }
             .scrollContentBackground(.hidden)
             .background(Color.appDarkBackground.ignoresSafeArea())
             .navigationTitle("移動先を選択").navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(Color.appDarkBackground, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { showMoveTargetSheet = false }.foregroundColor(accentGlowColor) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { showMoveTargetSheet = false }.foregroundColor(Color.appIcon) } }
         }
     }
     
@@ -1140,10 +898,10 @@ struct RemoteVideoListView: View {
             VStack(spacing: 20) {
                 Image(systemName: "heart.slash")
                     .font(.system(size: 64))
-                    .foregroundColor(.white.opacity(0.3))
+                    .foregroundColor(.secondary)
                 Text("お気に入りショートはありません")
                     .font(.title3.weight(.medium))
-                    .foregroundColor(.white.opacity(0.6))
+                    .foregroundColor(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -1162,7 +920,7 @@ struct RemoteVideoListView: View {
                                     switch phase {
                                     case .empty: Rectangle().fill(Color.white.opacity(0.1))
                                     case .success(let image): image.resizable().aspectRatio(contentMode: .fill)
-                                    case .failure: Rectangle().fill(Color.white.opacity(0.1)).overlay(Image(systemName: "film").foregroundColor(.white.opacity(0.3)))
+                                    case .failure: Rectangle().fill(Color.white.opacity(0.1)).overlay(Image(systemName: "film").foregroundColor(.secondary))
                                     @unknown default: EmptyView()
                                     }
                                 }
@@ -1219,11 +977,10 @@ struct RemoteVideoListView: View {
         VStack(spacing: 20) {
             Image(systemName: icon)
                 .font(.system(size: 64, weight: .light))
-                .foregroundColor(accentGlowColor.opacity(0.8))
-                .shadow(color: accentGlowColor.opacity(0.3), radius: 10, x: 0, y: 0)
+                .foregroundColor(Color.appTextSecondary)
             
-            Text(title).font(.title2.weight(.bold)).foregroundColor(.white).tracking(1.0)
-            Text(message).font(.subheadline).foregroundColor(.white.opacity(0.6)).multilineTextAlignment(.center).padding(.horizontal, 40).lineSpacing(6)
+            Text(title).font(.title2.weight(.bold)).foregroundColor(.primary).tracking(1.0)
+            Text(message).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center).padding(.horizontal, 40).lineSpacing(6)
         }
         .padding()
     }

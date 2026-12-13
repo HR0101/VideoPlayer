@@ -158,7 +158,7 @@ struct RemoteVariantPlayerView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Text("\(index + 1)")
-                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .font(.caption.bold().monospacedDigit())
                             Text(variant.title.cleanVideoTitle)
                                 .font(.caption)
                                 .lineLimit(1)
@@ -169,10 +169,11 @@ struct RemoteVariantPlayerView: View {
                         .padding(.vertical, 8)
                         .background(
                             Capsule().fill(index == viewModel.activeIndex
-                                ? Color.accentColor.opacity(0.9)
+                                ? Color.appGold
                                 : Color.white.opacity(0.12))
                         )
-                        .foregroundColor(.white)
+                        .foregroundColor(index == viewModel.activeIndex ? .appOnBlueAccent : .white)
+                        .minimumTapTarget()
                     }
                     .buttonStyle(.plain)
                 }
@@ -282,7 +283,7 @@ struct RemoteVariantPlayerView: View {
     private func toggleChrome() {
         if isChromeVisible {
             chromeHideTask?.cancel()
-            withAnimation(.easeOut(duration: 0.2)) { isChromeVisible = false }
+            withArkAnimation(ArkMotion.standard) { isChromeVisible = false }
         } else {
             revealChrome()
         }
@@ -290,7 +291,7 @@ struct RemoteVariantPlayerView: View {
 
     private func revealChrome() {
         if !isChromeVisible {
-            withAnimation(.easeOut(duration: 0.16)) { isChromeVisible = true }
+            withArkAnimation(ArkMotion.standard) { isChromeVisible = true }
         }
         scheduleChromeHide()
     }
@@ -300,7 +301,7 @@ struct RemoteVariantPlayerView: View {
         chromeHideTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(Self.chromeAutoHideSeconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.3)) { isChromeVisible = false }
+            withArkAnimation(ArkMotion.standard) { isChromeVisible = false }
         }
     }
 

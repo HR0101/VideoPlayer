@@ -95,7 +95,7 @@ struct FeedInlinePlayerView: View {
     private func setupPlayer() {
         resetPlayer()
         guard let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)") else { return }
-        let p = AVPlayer(url: url)
+        let p = ServerAuth.mediaPlayer(url: url, address: serverAddress)
         p.isMuted = isMuted || isOverlayActive
 
         let dur = video.duration
@@ -112,7 +112,7 @@ struct FeedInlinePlayerView: View {
                 guard player === p else { return }
                 // 前面にフルスクリーンの再生がある間は自動再生しない（裏で動かさない）
                 if !isOverlayActive { p.play() }
-                withAnimation(.easeInOut(duration: 0.3)) { isReady = true }
+                withArkAnimation(ArkMotion.standard) { isReady = true }
             }
         }
 

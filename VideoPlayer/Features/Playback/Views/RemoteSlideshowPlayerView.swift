@@ -40,16 +40,151 @@ private struct FullVideoLaunchRequest: Identifiable {
     let startTime: Double
 }
 
+@MainActor
+private protocol ShortsPlayback: ObservableObject {
+  var player: AVPlayer { get }
+  var serverAddress: String { get }
+  var currentVideo: RemoteVideoInfo? { get }
+  var clipStartTime: Double { get }
+  var clipDuration: Double { get }
+  var isLoading: Bool { get }
+  var isPlaying: Bool { get }
+  var progress: Double { get }
+  var isScrubbing: Bool { get set }
+  func start()
+  func pause()
+  func togglePlay()
+  func shutdown()
+  func fastSeek(to percent: Double)
+  func seek(to percent: Double)
+}
+
+extension RemoteShortsViewModel: ShortsPlayback {}
+extension RemoteShortsFavoritesViewModel: ShortsPlayback {}
+
+private struct ShortsControls<Model: ShortsPlayback>: ViewModifier {
+  @ObservedObject var model: Model
+  let albums: [RemoteAlbumInfo]
+  @ObservedObject private var likes = ShortsFavoritesManager.shared
+  @EnvironmentObject private var downloads: DownloadManager
+  @EnvironmentObject private var navigation: AppNavigationState
+  @Environment(\.dismiss) private var dismiss
+  @State private var details: RemoteVideoInfo?
+  @State private var original: FullVideoLaunchRequest?
+  @State private var resumeAfterDismiss = false
+
+  func body(content: Content) -> some View {
+    content
+      .overlay(alignment: .topLeading) {
+        Button {
+          model.pause()
+          if navigation.isShowingShorts { navigation.isShowingShorts = false } else { dismiss() }
+        } label: {
+          Image(systemName: "xmark").font(.headline).foregroundStyle(.white)
+            .minimumTapTarget().background(.black.opacity(0.4), in: Circle())
+        }.accessibilityLabel("閉じる").padding(.horizontal, 16)
+      }
+      .overlay(alignment: .bottom) {
+        if let video = model.currentVideo {
+          controls(for: video).disabled(model.isLoading)
+        }
+      }
+      .onAppear { if model.currentVideo == nil { model.start() } }
+      .onDisappear {
+        // 本編から戻ったときに同じクリップの再生位置と時間監視を維持する．
+        if original == nil && details == nil { model.shutdown() }
+      }
+      .sheet(item: $details, onDismiss: resumeIfNeeded) { video in
+        VideoInfoSheetView(video: video, serverAddress: model.serverAddress, downloadManager: downloads)
+      }
+      .fullScreenCover(item: $original, onDismiss: resumeIfNeeded) { request in
+        let video = request.video
+        let album = albums.first { $0.id == video.parentAlbumID } ?? albums.first { $0.name == "ALL VIDEOS" }
+        NavigationStack {
+          RemoteVideoListView(serverName: album?.name ?? "動画", serverAddress: model.serverAddress,
+                              albumID: album?.id ?? "HOME", allServerAlbums: albums,
+                              initialVideoToPlay: video, initialStartTime: request.startTime,
+                              isPresentedFromShorts: true)
+        }
+      }
+  }
+
+  private func controls(for video: RemoteVideoInfo) -> some View {
+    let liked = likes.isFavorite(videoID: video.id, startTime: model.clipStartTime)
+    let duration = max(0, min(model.clipDuration, video.duration - model.clipStartTime))
+    return VStack(spacing: 0) {
+      HStack(alignment: .bottom, spacing: 16) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(video.filename.cleanVideoTitle)
+            .font(.headline).lineLimit(2).shadow(radius: 3)
+          Text(video.importDate, style: .date).font(.caption).foregroundStyle(.white.opacity(0.85))
+          Text("\((model.progress * duration).mediaDurationText) / \(duration.mediaDurationText)")
+            .font(.caption.weight(.medium)).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(false)
+        VStack(spacing: 14) {
+          action("いいね", icon: liked ? "heart.fill" : "heart", color: liked ? .pink : .white) {
+            toggleLike(video, duration: duration)
+          }.accessibilityValue(liked ? "登録済み" : "未登録")
+          action("本編へ", icon: "play.rectangle.fill") {
+            let time = model.player.currentTime().seconds
+            pauseForPresentation()
+            original = FullVideoLaunchRequest(video: video, startTime: time.isFinite ? time : model.clipStartTime)
+          }
+          action("詳細", icon: "ellipsis") {
+            pauseForPresentation()
+            details = video
+          }
+        }
+      }
+      EfficientShortsSeekBar(progress: model.progress, onScrubUpdate: model.fastSeek,
+                             onScrubEnd: model.seek, isScrubbing: $model.isScrubbing)
+        .frame(height: ArkTheme.hitTarget)
+    }
+    .foregroundStyle(.white)
+    .padding(.horizontal, 16)
+    .background(LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
+      .ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
+  }
+
+  private func action(_ label: String, icon: String, color: Color = .white, perform: @escaping () -> Void) -> some View {
+    Button(action: perform) {
+      VStack(spacing: 3) {
+        Image(systemName: icon).font(.title2.weight(.semibold)).foregroundStyle(color)
+          .minimumTapTarget().background(.black.opacity(0.38), in: Circle())
+        Text(label).font(.caption.weight(.semibold)).shadow(radius: 2)
+      }.contentShape(Rectangle())
+    }.buttonStyle(PressableCardStyle())
+  }
+
+  private func toggleLike(_ video: RemoteVideoInfo, duration: Double) {
+    Haptics.light()
+    if let id = likes.getClipId(videoID: video.id, startTime: model.clipStartTime) {
+      likes.removeClip(id: id)
+      if model is RemoteShortsFavoritesViewModel && likes.clips.isEmpty { dismiss() }
+    } else {
+      likes.addClip(videoID: video.id, startTime: model.clipStartTime, endTime: model.clipStartTime + duration)
+      if !FavoritesManager.shared.isFavorite(video.id) { FavoritesManager.shared.toggle(video.id) }
+    }
+  }
+
+  private func pauseForPresentation() {
+    resumeAfterDismiss = model.isPlaying
+    model.pause()
+  }
+
+  private func resumeIfNeeded() {
+    if resumeAfterDismiss && !model.isPlaying { model.togglePlay() }
+    resumeAfterDismiss = false
+  }
+}
+
 struct RemoteShortsPlayerView: View {
     @StateObject private var model: RemoteShortsViewModel
-    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var appSettings: AppSettings
     @EnvironmentObject var navState: AppNavigationState
     
-    @ObservedObject private var favorites = FavoritesManager.shared
-    @ObservedObject private var shortsFavorites = ShortsFavoritesManager.shared
-    @State private var showInfoSheet = false
-    @State private var jumpToFullVideo: FullVideoLaunchRequest? = nil
     @State private var pageDragOffset: CGFloat = 0
     @State private var isPageTransitioning = false
     @State private var transitionCoverVideo: RemoteVideoInfo?
@@ -103,12 +238,7 @@ struct RemoteShortsPlayerView: View {
                     finishPageDrag(value)
                 }
         )
-        .onAppear {
-            model.start()
-        }
-        .onDisappear {
-            model.shutdown()
-        }
+        .modifier(ShortsControls(model: model, albums: allServerAlbums))
         .toolbar(model.isPlaying ? .hidden : .visible, for: .tabBar)
         .onChange(of: model.isPlaying) { _, isPlaying in
             onPlayStateChanged?(isPlaying)
@@ -117,36 +247,6 @@ struct RemoteShortsPlayerView: View {
             if !isLoading {
                 hideTransitionCoverSoon()
             }
-        }
-        // Sheet for details
-        .sheet(isPresented: $showInfoSheet, onDismiss: { if !model.isPlaying { model.togglePlay() } }) {
-            if let v = model.currentVideo {
-                VideoInfoSheetView(video: v, serverAddress: model.serverAddress, downloadManager: DownloadManager())
-            }
-        }
-        // Fullscreen for jump to original
-        .fullScreenCover(item: $jumpToFullVideo, onDismiss: { if !model.isPlaying { model.togglePlay() } }) { request in
-            let v = request.video
-            NavigationStack {
-                RemoteVideoListView(
-                    serverName: allServerAlbums.first(where: { $0.id == v.parentAlbumID })?.name ?? "動画",
-                    serverAddress: model.serverAddress,
-                    albumID: v.parentAlbumID ?? "ALL VIDEOS",
-                    allServerAlbums: allServerAlbums,
-                    initialVideoToPlay: v,
-                    initialStartTime: request.startTime,
-                    isPresentedFromShorts: true
-                )
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button(" ") {
-                            jumpToFullVideo = nil
-                        }
-                        .foregroundColor(.appGold)
-                    }
-                }
-            }
-            .presentationBackground(.clear)
         }
         .onChange(of: videos) { _, newVideos in
             model.updateVideos(newVideos)
@@ -159,153 +259,23 @@ struct RemoteShortsPlayerView: View {
     }
 
     private var currentShortsPage: some View {
-        ZStack {
+      ZStack {
+        Group {
+          if appSettings.shortsVideoFillScale >= 1 {
+            PlayerLayerView(player: model.player, videoGravity: .resizeAspectFill)
+          } else {
             SmartVideoPanView(player: model.player, videoSize: model.videoSize, scaleParam: appSettings.shortsVideoFillScale)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    guard !isPageTransitioning else { return }
-                    model.togglePlay()
-                }
-            
-            if model.isLoading {
-                ProgressView().tint(.white).scaleEffect(1.5)
-            }
-            
-            if !model.isPlaying {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 60))
-                    .foregroundColor(.white.opacity(0.8))
-                    .allowsHitTesting(false)
-            }
-
-            VStack {
-                Group {
-                    HStack {
-                        Button(action: {
-                            model.pause()
-                            if navState.selectedTab == 1 {
-                                navState.selectedTab = 0
-                            } else {
-                                dismiss()
-                            }
-                        }) {
-                            VStack(spacing: 4) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.title)
-                                    .foregroundColor(.white)
-                                    .shadow(radius: 2)
-                                Text(" ")
-                                    .font(.caption2)
-                                    .foregroundColor(.white)
-                                    .shadow(radius: 2)
-                            }
-                        }
-                        Spacer()
-                        if model.currentVideo != nil {
-                            Button(action: {
-                                model.pause()
-                                showInfoSheet = true
-                            }) {
-                                VStack(spacing: 4) {
-                                    Image(systemName: "ellipsis.circle.fill")
-                                        .font(.title)
-                                        .foregroundColor(.white)
-                                        .shadow(radius: 2)
-                                    Text(" ")
-                                        .font(.caption2)
-                                        .foregroundColor(.white)
-                                        .shadow(radius: 2)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.top, 50)
-                    .padding(.horizontal, 20)
-
-                    Spacer()
-
-                    HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let v = model.currentVideo {
-                                Text(v.filename.cleanVideoTitle)
-                                    .font(.headline)
-                                    .foregroundColor(.white)
-                                    .lineLimit(2)
-                                    .shadow(radius: 2)
-                                
-                                Text(v.importDate, style: .date)
-                                    .font(.caption)
-                                    .foregroundColor(.white.opacity(0.8))
-                            }
-                        }
-                        
-                        Spacer()
-                        
-                        VStack(spacing: 24) {
-                            if let v = model.currentVideo {
-                                Button(action: {
-                                    Haptics.light()
-                                    let isShortsFav = shortsFavorites.isFavorite(videoID: v.id, startTime: model.clipStartTime)
-                                    if isShortsFav {
-                                        if let clipId = shortsFavorites.getClipId(videoID: v.id, startTime: model.clipStartTime) {
-                                            shortsFavorites.removeClip(id: clipId)
-                                        }
-                                    } else {
-                                        shortsFavorites.addClip(videoID: v.id, startTime: model.clipStartTime, endTime: model.clipStartTime + model.clipDuration)
-                                        if !favorites.isFavorite(v.id) {
-                                            favorites.toggle(v.id)
-                                        }
-                                    }
-                                }) {
-                                    VStack(spacing: 4) {
-                                        let isFav = shortsFavorites.isFavorite(videoID: v.id, startTime: model.clipStartTime)
-                                        Image(systemName: isFav ? "heart.fill" : "heart")
-                                            .font(.title)
-                                            .foregroundColor(isFav ? .pink : .white)
-                                            .shadow(radius: 2)
-                                        Text("いいね")
-                                            .font(.caption2)
-                                            .foregroundColor(.white)
-                                            .shadow(radius: 2)
-                                    }
-                                }
-                                
-                                Button(action: {
-                                    let startTime = model.currentPlaybackTime
-                                    model.pause()
-                                    jumpToFullVideo = FullVideoLaunchRequest(video: v, startTime: startTime)
-                                }) {
-                                    VStack(spacing: 4) {
-                                        Image(systemName: "play.tv.fill")
-                                            .font(.title)
-                                            .foregroundColor(.white)
-                                            .shadow(radius: 2)
-                                        Text("本編へ")
-                                            .font(.caption2)
-                                            .foregroundColor(.white)
-                                            .shadow(radius: 2)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 14)
-                }
-                .opacity(model.isPlaying ? 0 : 1)
-                .animation(.easeInOut(duration: 0.2), value: model.isPlaying)
-                
-                EfficientShortsSeekBar(
-                    progress: model.progress,
-                    onScrubUpdate: { percent in model.fastSeek(to: percent) },
-                    onScrubEnd: { percent in model.seek(to: percent) },
-                    isScrubbing: $model.isScrubbing
-                )
-                .frame(height: 44)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-            }
+          }
         }
+          .contentShape(Rectangle())
+          .holdForDoubleSpeed(player: model.player) { if !isPageTransitioning { model.togglePlay() } }
+        if model.isLoading, let video = model.currentVideo {
+          ShortsPreviewPage(video: video, serverAddress: model.serverAddress)
+            .allowsHitTesting(false)
+        } else if !model.isPlaying {
+          Image(systemName: "play.fill").font(.largeTitle).foregroundStyle(.white).allowsHitTesting(false)
+        }
+      }
     }
 
     @ViewBuilder
@@ -350,7 +320,7 @@ struct RemoteShortsPlayerView: View {
     private func completePageTransition(toNext: Bool) {
         isPageTransitioning = true
         let target = toNext ? -UIScreen.main.bounds.height : UIScreen.main.bounds.height
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.9)) {
+        withArkAnimation(ArkMotion.snappy) {
             pageDragOffset = target
         }
         let coverVideo = toNext ? model.nextPreviewVideo : model.previousPreviewVideo
@@ -372,7 +342,7 @@ struct RemoteShortsPlayerView: View {
     }
 
     private func resetPageDrag() {
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.86)) {
+        withArkAnimation(ArkMotion.snappy) {
             pageDragOffset = 0
         }
     }
@@ -381,7 +351,7 @@ struct RemoteShortsPlayerView: View {
         guard transitionCoverVideo != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             guard !model.isLoading else { return }
-            withAnimation(.easeOut(duration: 0.12)) {
+            withArkAnimation(ArkMotion.standard) {
                 transitionCoverVideo = nil
             }
         }
@@ -392,13 +362,9 @@ struct RemoteShortsPlayerView: View {
 // MARK: - お気に入りショート用プレイヤービュー
 struct RemoteShortsFavoritesPlayerView: View {
     @StateObject private var model: RemoteShortsFavoritesViewModel
-    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var appSettings: AppSettings
     
-    @ObservedObject private var favorites = FavoritesManager.shared
     @ObservedObject private var shortsFavorites = ShortsFavoritesManager.shared
-    @State private var showInfoSheet = false
-    @State private var jumpToFullVideo: RemoteVideoInfo? = nil
     @State private var pageDragOffset: CGFloat = 0
     @State private var isPageTransitioning = false
     @State private var transitionCoverVideo: RemoteVideoInfo?
@@ -457,8 +423,7 @@ struct RemoteShortsFavoritesPlayerView: View {
                     finishPageDrag(value)
                 }
         )
-        .onAppear { model.start() }
-        .onDisappear { model.shutdown() }
+        .modifier(ShortsControls(model: model, albums: allServerAlbums))
         .toolbar(model.isPlaying ? .hidden : .visible, for: .tabBar)
         .onChange(of: model.isPlaying) { _, isPlaying in
             onPlayStateChanged?(isPlaying)
@@ -474,7 +439,7 @@ struct RemoteShortsFavoritesPlayerView: View {
         ZStack {
             SmartVideoPanView(player: model.player, videoSize: model.videoSize, scaleParam: appSettings.shortsVideoFillScale)
                 .ignoresSafeArea()
-                .onTapGesture {
+                .holdForDoubleSpeed(player: model.player) {
                     guard !isPageTransitioning else { return }
                     model.togglePlay()
                 }
@@ -490,89 +455,6 @@ struct RemoteShortsFavoritesPlayerView: View {
                     .allowsHitTesting(false)
             }
 
-            VStack {
-                if !model.isPlaying {
-                    HStack {
-                        Button(action: {
-                            model.pause()
-                            dismiss()
-                        }) {
-                            VStack(spacing: 4) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.title)
-                                    .foregroundColor(.white)
-                                    .shadow(radius: 2)
-                                Text(" ")
-                                    .font(.caption2)
-                                    .foregroundColor(.white)
-                                    .shadow(radius: 2)
-                            }
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, 50)
-                    .padding(.horizontal, 20)
-                }
-                
-                Group {
-                    Spacer()
-
-                    HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let v = model.currentVideo {
-                                Text(v.filename.cleanVideoTitle)
-                                    .font(.headline)
-                                    .foregroundColor(.white)
-                                    .lineLimit(2)
-                                    .shadow(radius: 2)
-                            }
-                        }
-                        
-                        Spacer()
-                        
-                        VStack(spacing: 24) {
-                            if let v = model.currentVideo {
-                                Button(action: {
-                                    Haptics.light()
-                                    let isShortsFav = shortsFavorites.isFavorite(videoID: v.id, startTime: model.clipStartTime)
-                                    if isShortsFav, let clipId = shortsFavorites.getClipId(videoID: v.id, startTime: model.clipStartTime) {
-                                        shortsFavorites.removeClip(id: clipId)
-                                        if shortsFavorites.clips.isEmpty {
-                                            dismiss()
-                                        }
-                                    }
-                                }) {
-                                    VStack(spacing: 4) {
-                                        let isFav = shortsFavorites.isFavorite(videoID: v.id, startTime: model.clipStartTime)
-                                        Image(systemName: isFav ? "heart.fill" : "heart")
-                                            .font(.title)
-                                            .foregroundColor(isFav ? .pink : .white)
-                                            .shadow(radius: 2)
-                                        Text("いいね")
-                                            .font(.caption2)
-                                            .foregroundColor(.white)
-                                            .shadow(radius: 2)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 14)
-                }
-                .opacity(model.isPlaying ? 0 : 1)
-                .animation(.easeInOut(duration: 0.2), value: model.isPlaying)
-                
-                EfficientShortsSeekBar(
-                    progress: model.progress,
-                    onScrubUpdate: { percent in model.fastSeek(to: percent) },
-                    onScrubEnd: { percent in model.seek(to: percent) },
-                    isScrubbing: $model.isScrubbing
-                )
-                .frame(height: 44)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
-            }
         }
     }
 
@@ -618,7 +500,7 @@ struct RemoteShortsFavoritesPlayerView: View {
     private func completePageTransition(toNext: Bool) {
         isPageTransitioning = true
         let target = toNext ? -UIScreen.main.bounds.height : UIScreen.main.bounds.height
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.9)) {
+        withArkAnimation(ArkMotion.snappy) {
             pageDragOffset = target
         }
         let coverVideo = toNext ? model.nextPreviewVideo : model.previousPreviewVideo
@@ -640,7 +522,7 @@ struct RemoteShortsFavoritesPlayerView: View {
     }
 
     private func resetPageDrag() {
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.86)) {
+        withArkAnimation(ArkMotion.snappy) {
             pageDragOffset = 0
         }
     }
@@ -649,7 +531,7 @@ struct RemoteShortsFavoritesPlayerView: View {
         guard transitionCoverVideo != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             guard !model.isLoading else { return }
-            withAnimation(.easeOut(duration: 0.12)) {
+            withArkAnimation(ArkMotion.standard) {
                 transitionCoverVideo = nil
             }
         }

@@ -12,7 +12,7 @@ struct RadarPulseView: View {
                     .frame(width: 50, height: 50)
                     .scaleEffect(animate ? 2.4 : 1.0)
                     .opacity(animate ? 0 : 0.7)
-                    .animation(
+                    .arkAnimation(
                         .easeOut(duration: 2.2)
                         .repeatForever(autoreverses: false)
                         .delay(Double(i) * 0.7),
@@ -22,7 +22,7 @@ struct RadarPulseView: View {
 
             Image(systemName: "wifi")
                 .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(AppTheme.goldGradient)
+                .foregroundStyle(Color.appIcon)
                 .symbolEffect(.variableColor.iterative, options: .repeating)
                 .frame(width: 56, height: 56)
                 .background(Color.appDarkSurface.opacity(0.8))
@@ -41,6 +41,8 @@ struct LocalAlbumCoverView: View {
     let icon: String
     let color: Color
     var onCount: ((Int) -> Void)? = nil
+    /// 文字を重ねる大きなタイルでだけ、サムネイルの下端を暗くする（写真が無いときは暗くしない）。
+    var withScrim = false
 
     @State private var coverURL: URL?
     @State private var hasFetched = false
@@ -53,10 +55,13 @@ struct LocalAlbumCoverView: View {
                 if let url = coverURL {
                     LocalVideoThumbnailView(url: url)
                         .allowsHitTesting(false) // タップ判定を親に譲る
+                    if withScrim {
+                        AppTheme.bottomScrim.allowsHitTesting(false)
+                    }
                 } else {
                     Image(systemName: icon)
                         .font(.system(size: proxy.size.width * 0.34, weight: .light))
-                        .foregroundStyle(color.opacity(0.5))
+                        .foregroundStyle(Color.appTextTertiary)
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -82,6 +87,8 @@ struct ServerAlbumCoverView: View {
     let coverVideoID: String?
     let icon: String
     let color: Color
+    /// 文字を重ねる大きなタイルでだけ、サムネイルの下端を暗くする（写真が無いときは暗くしない）。
+    var withScrim = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -103,6 +110,11 @@ struct ServerAlbumCoverView: View {
                 } else {
                     fallbackIcon(size: proxy.size.width * 0.34)
                 }
+
+                // 写真があるときだけ、文字を読みやすくする下端の暗がりを重ねる。
+                if withScrim && coverVideoID != nil {
+                    AppTheme.bottomScrim.allowsHitTesting(false)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
@@ -111,7 +123,7 @@ struct ServerAlbumCoverView: View {
     private func fallbackIcon(size: CGFloat) -> some View {
         Image(systemName: icon)
             .font(.system(size: size, weight: .light))
-            .foregroundStyle(color.opacity(0.5))
+            .foregroundStyle(Color.appTextTertiary)
     }
 }
 
@@ -121,6 +133,8 @@ struct ServerFolderCoverView: View {
     let serverAddress: String
     let coverVideoID: String?
     let color: Color
+    /// 文字を重ねる大きなタイルでだけ、サムネイルの下端を暗くする（写真が無いときは暗くしない）。
+    var withScrim = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -138,6 +152,11 @@ struct ServerFolderCoverView: View {
                             SkeletonCard(cornerRadius: 0)
                         }
                     }
+
+                    // 写真があるときだけ、文字を読みやすくする下端の暗がりを重ねる。
+                    if withScrim {
+                        AppTheme.bottomScrim.allowsHitTesting(false)
+                    }
                 } else {
                     folderPlaceholder(size: proxy.size.width * 0.34)
                 }
@@ -148,10 +167,10 @@ struct ServerFolderCoverView: View {
 
     private func folderPlaceholder(size: CGFloat) -> some View {
         ZStack {
-            LinearGradient(colors: [color.opacity(0.35), Color.appDarkSurface], startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: "folder.fill")
+            Color.appDarkSurface
+            Image(systemName: "folder")
                 .font(.system(size: size, weight: .light))
-                .foregroundStyle(color)
+                .foregroundStyle(Color.appTextTertiary)
         }
     }
 }

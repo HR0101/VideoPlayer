@@ -6,6 +6,8 @@ final class RemoteVideoListViewModel: ObservableObject {
     @Published var videos: [RemoteVideoInfo] = []
     @Published var isLoading = true
     @Published var errorMessage: String?
+    @Published var needsStepUp = false
+    @Published var sessionExpired = false
     @Published var searchText = ""
 
     /// ホーム/ショート/お気に入り/履歴タブは全件リストを共有するため、
@@ -69,7 +71,13 @@ final class RemoteVideoListViewModel: ObservableObject {
         errorMessage = nil
         defer { isLoading = false }
 
-        if albumID == "HISTORY" {
+        if albumID == "SEARCH" {
+          do {
+            videos = try await fetchAllMedia(serverAddress: serverAddress, allServerAlbums: allServerAlbums, forceRefresh: forceRefresh)
+          } catch {
+            if !Task.isCancelled { errorMessage = "検索対象を取得できませんでした．" }
+          }
+        } else if albumID == "HISTORY" {
             do {
                 let allVideos = try await fetchAllMedia(serverAddress: serverAddress, allServerAlbums: allServerAlbums, forceRefresh: forceRefresh)
                 let historyIDs = PlaybackHistoryManager.shared.getHistoryIDs()
@@ -107,14 +115,14 @@ final class RemoteVideoListViewModel: ObservableObject {
             }
         } else if albumID == "HOME" {
             do {
-                videos = try await fetchAllMedia(serverAddress: serverAddress, allServerAlbums: allServerAlbums, includePhotos: false, forceRefresh: forceRefresh).shuffled()
+                videos = try await fetchAllMedia(serverAddress: serverAddress, allServerAlbums: allServerAlbums, includePhotos: false, forceRefresh: forceRefresh).sorted { $0.importDate > $1.importDate }
             } catch {
-                errorMessage = "おすすめ取得失敗: \(error.localizedDescription)"
+                errorMessage = "最近の動画の取得に失敗しました: \(error.localizedDescription)"
             }
         } else {
             guard let url = URL(string: "\(serverAddress)/albums/\(albumID)/videos") else { return }
             do {
-                let (data, _) = try await URLSession.shared.data(for: ServerAuth.request(url, address: serverAddress))
+                let data = try await loadMedia(url, address: serverAddress)
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
                 videos = try decoder.decode([RemoteVideoInfo].self, from: data)
@@ -133,13 +141,41 @@ final class RemoteVideoListViewModel: ObservableObject {
     }
 
     func deleteVideos(ids: [String], serverAddress: String, albumID: String, allServerAlbums: [RemoteAlbumInfo]) async {
-        _ = try? await ServerAPI.deleteVideos(serverAddress: serverAddress, videoIDs: ids, albumID: albumID)
+        do {
+          guard try await ServerAPI.deleteVideos(serverAddress: serverAddress, videoIDs: ids, albumID: albumID) else {
+            errorMessage = "削除できませんでした．書き込み権限を確認してください．"
+            return
+          }
+        } catch ServerAPI.AccessError.stepUp {
+          needsStepUp = true
+          return
+        } catch ServerAPI.AccessError.sessionExpired {
+          sessionExpired = true
+          return
+        } catch {
+          errorMessage = "削除に失敗しました．接続を確認してください．"
+          return
+        }
         Self.invalidateAllMediaCache()
         await fetchVideos(serverAddress: serverAddress, albumID: albumID, allServerAlbums: allServerAlbums)
     }
 
     func deleteVideosCompletely(ids: [String], serverAddress: String, albumID: String, allServerAlbums: [RemoteAlbumInfo]) async {
-        _ = try? await ServerAPI.deleteVideosCompletely(serverAddress: serverAddress, videoIDs: ids)
+        do {
+          guard try await ServerAPI.deleteVideosCompletely(serverAddress: serverAddress, videoIDs: ids) else {
+            errorMessage = "削除できませんでした．書き込み権限を確認してください．"
+            return
+          }
+        } catch ServerAPI.AccessError.stepUp {
+          needsStepUp = true
+          return
+        } catch ServerAPI.AccessError.sessionExpired {
+          sessionExpired = true
+          return
+        } catch {
+          errorMessage = "削除に失敗しました．接続を確認してください．"
+          return
+        }
         Self.invalidateAllMediaCache()
         await fetchVideos(serverAddress: serverAddress, albumID: albumID, allServerAlbums: allServerAlbums)
     }
@@ -150,6 +186,16 @@ final class RemoteVideoListViewModel: ObservableObject {
         }
         Self.invalidateAllMediaCache()
         await fetchVideos(serverAddress: serverAddress, albumID: albumID, allServerAlbums: allServerAlbums)
+    }
+
+    private func loadMedia(_ url: URL, address: String) async throws -> Data {
+      let (data, response) = try await URLSession.shared.data(for: ServerAuth.request(url, address: address))
+      if (response as? HTTPURLResponse)?.statusCode == 401 {
+        sessionExpired = true
+        videos = []
+        throw ServerAPI.AccessError.sessionExpired
+      }
+      return data
     }
 
     private func fetchAllMedia(serverAddress: String, allServerAlbums: [RemoteAlbumInfo], includePhotos: Bool = true, forceRefresh: Bool = false) async throws -> [RemoteVideoInfo] {
@@ -166,7 +212,7 @@ final class RemoteVideoListViewModel: ObservableObject {
         var all: [RemoteVideoInfo] = []
         for album in libraryAlbums {
             guard let url = URL(string: "\(serverAddress)/albums/\(album.id)/videos") else { continue }
-            let (data, _) = try await URLSession.shared.data(for: ServerAuth.request(url, address: serverAddress))
+            let data = try await loadMedia(url, address: serverAddress)
             all.append(contentsOf: try decoder.decode([RemoteVideoInfo].self, from: data))
         }
         // allServerAlbums がまだ届いていない起動直後は libraryAlbums が空になり、結果も必ず空になる。
@@ -181,7 +227,7 @@ final class RemoteVideoListViewModel: ObservableObject {
         if let firstVid = videos.first(where: { !$0.isPhoto }),
            let wakeupURL = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(firstVid.id)") {
             Task.detached {
-                var req = URLRequest(url: wakeupURL)
+                var req = ServerAuth.request(wakeupURL, address: serverAddress)
                 req.setValue("bytes=0-1024", forHTTPHeaderField: "Range")
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 _ = try? await URLSession.shared.data(for: req)

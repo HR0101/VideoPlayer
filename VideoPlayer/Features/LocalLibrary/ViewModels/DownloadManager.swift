@@ -24,7 +24,7 @@ class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: OperationQueue.main)
     }
 
-    func startDownload(url: URL, filename: String, isPhoto: Bool) {
+    func startDownload(url: URL, serverAddress: String? = nil, filename: String, isPhoto: Bool) {
         guard !isDownloading else { return }
 
         self.isDownloading = true
@@ -34,7 +34,12 @@ class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDelegate {
         self.successMessage = nil
         self.isPhoto = isPhoto
 
-        let task = session.downloadTask(with: url)
+        let task: URLSessionDownloadTask
+        if let serverAddress {
+            task = session.downloadTask(with: ServerAuth.request(url, address: serverAddress))
+        } else {
+            task = session.downloadTask(with: url)
+        }
         self.downloadTask = task
         task.resume()
     }

@@ -37,11 +37,20 @@ struct PlayerLayerView: UIViewRepresentable {
 struct CustomVideoPlayerContainer: View {
     @Environment(\.dismiss) private var dismiss
     let videoURL: URL
+    /// サーバーのメディア ID。端末に保存したサーバーの動画を見るときに渡すと，視聴位置と履歴を同期に載せる（#132）。
+    let syncID: String?
+    /// 続きから再生する位置。
+    private let startAt: Double
+    /// 続きの位置まで進んだか（読み込み直後の 0 秒で，続きの位置を上書きしないため）。
+    @State private var reachedStart = false
     @StateObject private var playerManager: PlayerViewModel
 
-    init(videoURL: URL) {
+    init(videoURL: URL, syncID: String? = nil) {
         self.videoURL = videoURL
-        _playerManager = StateObject(wrappedValue: PlayerViewModel(videoURL: videoURL))
+        self.syncID = syncID
+        let startAt = syncID.flatMap { PlaybackSyncService.shared.resumeTime(videoID: $0) } ?? 0
+        self.startAt = startAt
+        _playerManager = StateObject(wrappedValue: PlayerViewModel(videoURL: videoURL, startAt: startAt))
     }
 
     var body: some View {
@@ -52,7 +61,37 @@ struct CustomVideoPlayerContainer: View {
           VideoStage(manager: playerManager, source: .local(videoURL), close: { dismiss() })
         }
       }
-        .onDisappear { playerManager.shutdown() }
+        .onAppear { startRecording() }
+        .onReceive(playerManager.$currentTime) { time in
+          guard let syncID, playerManager.isReadyToPlay else { return }
+          if !reachedStart {
+            guard time >= startAt - 1 else { return }
+            reachedStart = true
+          }
+          PlaybackSyncService.shared.recordProgress(videoID: syncID, time: time)
+        }
+        .onDisappear {
+          saveProgress()
+          playerManager.shutdown()
+        }
+    }
+
+    /// 履歴に載せ，見終わったら続きの位置を消す。オフラインでも端末に残り，つないだときに送る。
+    private func startRecording() {
+      guard let syncID else { return }
+      PlaybackHistoryManager.shared.saveLastPlayed(id: syncID)
+      playerManager.onEnded = { PlaybackSyncService.shared.clearProgress(videoID: syncID) }
+    }
+
+    private func saveProgress() {
+      guard let syncID, reachedStart else { return }
+      let time = playerManager.currentTime
+      let duration = playerManager.duration
+      if duration > 0, time >= duration - 1 {
+        PlaybackSyncService.shared.clearProgress(videoID: syncID)
+      } else {
+        PlaybackSyncService.shared.recordProgress(videoID: syncID, time: time, force: true)
+      }
     }
 }
 

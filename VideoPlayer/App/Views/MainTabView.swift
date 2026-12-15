@@ -76,6 +76,11 @@ struct OfflineTabContainer: View {
               Label("端末のアルバム", systemImage: "folder")
             }
           }
+          ToolbarItem(placement: .topBarTrailing) {
+            NavigationLink { OfflineAlbumListView() } label: {
+              Label("保存したアルバム", systemImage: "arrow.down.circle")
+            }
+          }
         }
     }
   }

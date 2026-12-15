@@ -57,6 +57,43 @@ struct AlbumListView: View {
       if localOnly { content } else { NavigationStack { content } }
     }
 
+    /// 引っ張って更新したとき。端末のアルバムは読み直し，サーバーのアルバムは取り直す．
+    /// （content の modifier の連なりに直接書くと，CI の Xcode で型の推論が時間切れになるため，切り出した）
+    private func refresh() async {
+        if localOnly {
+            videoManager.loadAlbums()
+        } else if let address = serverManager.currentAddress {
+            await serverManager.fetchAlbums(serverAddress: address)
+        }
+    }
+
+    /// 右上の表示切り替えと作成メニュー．
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            HStack(spacing: 16) {
+                Button(action: {
+                    Haptics.light()
+                    withArkAnimation(ArkMotion.snappy) { isListViewMode.toggle() }
+                }) {
+                    Image(systemName: isListViewMode ? "square.grid.2x2" : "list.bullet")
+                        .foregroundStyle(Color.appIcon)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+
+                Menu {
+                    if localOnly { Button("端末に作成") { isShowingCreateAlbumAlert = true } }
+                    if !localOnly, serverManager.server?.address != nil {
+                        Button("サーバーに作成") { isShowingCreateServerAlbumAlert = true }
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .foregroundStyle(Color.appIcon)
+                }
+            }
+        }
+    }
+
     private var content: some View {
         Group {
             ZStack {
@@ -75,34 +112,8 @@ struct AlbumListView: View {
             }
             .navigationTitle(localOnly ? "端末のアルバム" : "ファイル")
             .searchable(text: $searchText, prompt: "ライブラリを検索")
-            .refreshable {
-              if localOnly { videoManager.loadAlbums() }
-              else if let address = serverManager.currentAddress { await serverManager.fetchAlbums(serverAddress: address) }
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    HStack(spacing: 16) {
-                        Button(action: {
-                            Haptics.light()
-                            withArkAnimation(ArkMotion.snappy) { isListViewMode.toggle() }
-                        }) {
-                            Image(systemName: isListViewMode ? "square.grid.2x2" : "list.bullet")
-                                .foregroundStyle(Color.appIcon)
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-
-                        Menu {
-                            if localOnly { Button("端末に作成") { isShowingCreateAlbumAlert = true } }
-                            if !localOnly, serverManager.server?.address != nil {
-                                Button("サーバーに作成") { isShowingCreateServerAlbumAlert = true }
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                                .foregroundStyle(Color.appIcon)
-                        }
-                    }
-                }
-            }
+            .refreshable { await refresh() }
+            .toolbar { toolbarContent }
             .alert("ローカルアルバム", isPresented: $isShowingCreateAlbumAlert) {
                 TextField("アルバム名", text: $newAlbumName)
                 Button("作成", action: createAlbum)

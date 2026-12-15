@@ -1,98 +1,107 @@
 import SwiftUI
+import Darwin
 
 struct ServerConnectingView: View {
   let title: String
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        ServerSearchStatusView().padding()
+      }
+      .background(ArkTheme.canvas)
+      .navigationTitle(title)
+    }
+  }
+}
 
-  @EnvironmentObject var serverBrowser: ServerBrowser
-  @State private var showNotFound = false
-  @State private var searchAttempt = 0
+struct ServerSearchStatusView: View {
+  @EnvironmentObject private var browser: ServerBrowser
+  @EnvironmentObject private var manager: ServerConnectionViewModel
+  @EnvironmentObject private var nav: AppNavigationState
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var manual = false
+  @State private var host = ""
+  @State private var port = "8080"
+  @State private var invalid = false
+
+  var body: some View {
+    VStack(spacing: 18) {
+      Image(systemName: "wifi").font(.largeTitle).foregroundStyle(.tint)
+        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && !browser.manualSelection)
+      Text(browser.manualSelection ? "サーバー未接続" : "同じ Wi-Fi 上の ArkServer を探しています")
+        .font(.headline).multilineTextAlignment(.center)
+      ForEach(browser.discoveredServers.filter { $0.address != nil }) { server in
+        Button { connect(server) } label: {
+          Label(server.name, systemImage: "desktopcomputer").minimumTapTarget()
+        }
+      }
+      Button("もう一度探す") {
+        browser.manualSelection = false
+        browser.stopBrowsing()
+        browser.startBrowsing()
+      }.buttonStyle(.borderedProminent).controlSize(.large)
+      Button("IP アドレスを手動入力") { manual = true }.buttonStyle(.bordered).controlSize(.large)
+      Button("オフラインのライブラリを開く") {
+        nav.isShowingShorts = false
+        nav.selectedTab = .offline
+      }.buttonStyle(.plain).minimumTapTarget()
+    }
+    .frame(maxWidth: .infinity).padding(24)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: ArkTheme.radiusXL))
+    .alert("サーバーに接続", isPresented: $manual) {
+      TextField("IPv4 アドレス", text: $host).keyboardType(.decimalPad)
+      TextField("ポート", text: $port).keyboardType(.numberPad)
+      Button("接続") {
+        var ip = in_addr()
+        guard inet_pton(AF_INET, host, &ip) == 1, let number = UInt16(port), number > 0 else {
+          invalid = true
+          return
+        }
+        let service = NetService(domain: "local.", type: "_myvideoserver._tcp.", name: host, port: Int32(number))
+        connect(DiscoveredServer(name: host, service: service, address: "http://\(host):\(number)"))
+      }
+      Button("キャンセル", role: .cancel) {}
+    }
+    .alert("IPv4 アドレスとポート番号を確認してください", isPresented: $invalid) {
+      Button("入力し直す") { manual = true }
+    }
+  }
+
+  private func connect(_ server: DiscoveredServer) {
+    browser.manualSelection = true
+    manager.updateServer(server)
+  }
+}
+
+struct PINAuthSheet: View {
+  @EnvironmentObject var manager: ServerConnectionViewModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var pin = ""
+  let stepUp: Bool
 
   var body: some View {
     NavigationStack {
-      ZStack {
-        AppBackground()
-        if showNotFound {
-          notFoundView
-        } else {
-          searchingView
+      Form {
+        Section {
+          Label(stepUp ? "破壊的操作の実行に PIN が必要です（キャッシュは保持されます）" : "Mac の ArkServer に表示された PIN を入力してください",
+                systemImage: stepUp ? "shield.fill" : "lock.fill")
+            .foregroundStyle(stepUp ? ArkTheme.caution : ArkTheme.ink)
+          SecureField("6桁のPIN", text: $pin).keyboardType(.numberPad)
+          Button(stepUp ? "PINを設定して操作に戻る" : "接続") {
+            if stepUp, let address = manager.currentAddress {
+              ServerAuth.authorizeDeletion(pin: pin, for: address)
+            } else {
+              manager.submitPIN(pin)
+            }
+            dismiss()
+          }.disabled(pin.count != 6 || !pin.allSatisfy(\.isNumber))
+        } footer: {
+          if stepUp { Text("戻ったら操作をもう一度実行してください．") }
         }
       }
-      .navigationTitle(title)
+      .navigationTitle(stepUp ? "操作の認証" : "サーバー認証")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbarColorScheme(.dark, for: .navigationBar)
-      .toolbarBackground(Color.appDarkBackground, for: .navigationBar)
-      .toolbarBackground(.visible, for: .navigationBar)
-    }
-    .onAppear {
-      scheduleNotFoundFallback()
-    }
-  }
-
-  private var notFoundView: some View {
-    VStack(spacing: 20) {
-      Image(systemName: "wifi.slash")
-        .font(.system(size: 60))
-        .foregroundStyle(.gray)
-      Text("サーバーに接続されていません")
-        .font(.headline)
-        .foregroundStyle(.white)
-      Text("MacでAllServerForMacを起動し、\n同じWi-Fiに接続してください")
-        .font(.subheadline)
-        .foregroundStyle(.gray)
-        .multilineTextAlignment(.center)
-
-      Button {
-        retryBrowsing()
-      } label: {
-        Label("もう一度探す", systemImage: "arrow.clockwise")
-          .font(.subheadline.weight(.bold))
-          .foregroundStyle(Color.appDarkBackground)
-          .padding(.horizontal, 24)
-          .padding(.vertical, 12)
-          .background(AppTheme.goldGradient)
-          .clipShape(Capsule())
-      }
-      .padding(.top, 8)
-    }
-  }
-
-  private var searchingView: some View {
-    VStack(spacing: 24) {
-      ZStack {
-        Circle()
-          .stroke(Color.appGold.opacity(0.2), lineWidth: 3)
-          .frame(width: 56, height: 56)
-        ProgressView()
-          .scaleEffect(1.4)
-          .tint(Color.appGold)
-      }
-      Text("サーバーを探しています...")
-        .font(.headline)
-        .foregroundStyle(.white)
-    }
-  }
-
-  private func retryBrowsing() {
-    Haptics.light()
-    serverBrowser.stopBrowsing()
-    serverBrowser.startBrowsing()
-    withAnimation {
-      showNotFound = false
-    }
-    searchAttempt += 1
-    scheduleNotFoundFallback()
-  }
-
-  /// 一定時間サーバーが見つからなければ未接続表示へ切り替えます．
-  private func scheduleNotFoundFallback() {
-    let attempt = searchAttempt
-    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-      guard attempt == searchAttempt else {
-        return
-      }
-      withAnimation {
-        showNotFound = true
-      }
-    }
+      .toolbar { Button("キャンセル") { dismiss() } }
+    }.presentationDetents([.medium, .large])
   }
 }

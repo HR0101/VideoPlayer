@@ -83,7 +83,7 @@ struct RemotePhotoViewer: View {
                     .onEnded { _ in
                         lastScale = 1.0
                         if scale < 1.0 {
-                            withAnimation { scale = 1.0 }
+                            withArkAnimation { scale = 1.0 }
                         }
                     }
                 )
@@ -100,7 +100,7 @@ struct RemotePhotoViewer: View {
                 }
                 .contextMenu {
                     Button {
-                        downloadManager?.startDownload(url: originalURL, filename: currentPhoto.filename, isPhoto: true)
+                        downloadManager?.startDownload(url: originalURL, serverAddress: serverAddress, filename: currentPhoto.filename, isPhoto: true)
                     } label: {
                         Label("写真アプリに保存", systemImage: "square.and.arrow.down")
                     }
@@ -176,7 +176,7 @@ struct RemotePhotoViewer: View {
                     .buttonStyle(PlainButtonStyle())
 
                     Button(action: {
-                        downloadManager?.startDownload(url: originalURL, filename: currentPhoto.filename, isPhoto: true)
+                        downloadManager?.startDownload(url: originalURL, serverAddress: serverAddress, filename: currentPhoto.filename, isPhoto: true)
                         Haptics.light()
                     }) {
                         Image(systemName: "square.and.arrow.down")
@@ -246,7 +246,7 @@ struct RemotePhotoViewer: View {
         } else if location.x > width * 0.7 {
             changePhoto(offset: rightNavigationOffset)
         } else {
-            withAnimation { showUI.toggle() }
+            withArkAnimation { showUI.toggle() }
         }
     }
 
@@ -272,9 +272,9 @@ struct RemotePhotoViewer: View {
         } else if abs(value.translation.width) > 50 {
             let isNextSwipe = isLeftTapNext ? (value.translation.width > 0) : (value.translation.width < 0)
             changePhoto(offset: isNextSwipe ? 1 : -1)
-            withAnimation { offset = .zero }
+            withArkAnimation { offset = .zero }
         } else {
-            withAnimation { offset = .zero }
+            withArkAnimation { offset = .zero }
         }
     }
 

@@ -23,12 +23,19 @@ final class VideoPlayerUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
-        let app = XCUIApplication()
-        app.launch()
-
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+    func testMainTabs() throws {
+      let app = XCUIApplication()
+      app.launch()
+      let tabs = app.tabBars.firstMatch
+      XCTAssertTrue(tabs.waitForExistence(timeout: 10))
+      XCTAssertEqual(tabs.buttons.count, 4)
+      for name in ["ファイル", "オフライン", "設定", "ホーム"] {
+        let tab = tabs.buttons[name]
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        tab.tap()
+        XCTAssertTrue(tab.isSelected)
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 5))
+      }
     }
 
     @MainActor

@@ -50,9 +50,6 @@ struct RemoteAlbumFolderView: View {
         }
         .background(AppBackground())
         .navigationTitle(title)
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbarBackground(Color.appDarkBackground, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -109,17 +106,11 @@ struct RemoteAlbumFolderView: View {
                     .foregroundColor(.primary)
                     .fontWeight(.medium)
                 Spacer()
-                Text("\(album.videoCount)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Color.appDarkElevated)
-                    .cornerRadius(4)
+                CountBadge(count: album.videoCount)
             }
         }
         .listRowBackground(Color.appDarkSurface)
-        .listRowSeparatorTint(Color.white.opacity(0.2))
+        .listRowSeparatorTint(Color.appSeparator)
     }
 }
 
@@ -135,7 +126,7 @@ struct RemoteAlbumFolderGridNodeCell: View {
             RemoteAlbumFolderGridCell(
                 title: node.name,
                 count: node.totalVideoCount,
-                cover: .folder(coverVideoID: node.coverVideoID, serverAddress: serverAddress, color: .orange),
+                cover: .folder(coverVideoID: node.coverVideoID, serverAddress: serverAddress, color: .appTextSecondary),
                 destination: AnyView(RemoteAlbumFolderView(title: node.name, serverAddress: serverAddress, parentAlbum: node.album, nodes: children, allAlbums: allAlbums, icon: icon, color: color))
             )
         } else if let album = node.album, album.videoCount > 0 {
@@ -170,11 +161,10 @@ struct RemoteAlbumFolderGridCell: View {
             coverView
                 .aspectRatio(1, contentMode: .fill)
                 .frame(minWidth: 0, maxWidth: .infinity)
-                .overlay(AppTheme.bottomScrim)
                 .overlay(alignment: .bottomLeading) {
                     Text(title)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appIcon)
                         .lineLimit(2)
                         .padding(12)
                 }
@@ -189,8 +179,7 @@ struct RemoteAlbumFolderGridCell: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 5)
+                .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 0.5))
         }
         .buttonStyle(PressableCardStyle())
     }
@@ -199,9 +188,9 @@ struct RemoteAlbumFolderGridCell: View {
     private var coverView: some View {
         switch cover {
         case .album(let coverVideoID, let serverAddress, let icon, let color):
-            ServerAlbumCoverView(serverAddress: serverAddress, coverVideoID: coverVideoID, icon: icon, color: color)
+            ServerAlbumCoverView(serverAddress: serverAddress, coverVideoID: coverVideoID, icon: icon, color: color, withScrim: true)
         case .folder(let coverVideoID, let serverAddress, let color):
-            ServerFolderCoverView(serverAddress: serverAddress, coverVideoID: coverVideoID, color: color)
+            ServerFolderCoverView(serverAddress: serverAddress, coverVideoID: coverVideoID, color: color, withScrim: true)
         }
     }
 }
@@ -217,24 +206,18 @@ struct NodeRowView: View {
         if let children = node.children, !children.isEmpty {
             NavigationLink(destination: RemoteAlbumFolderView(title: node.name, serverAddress: serverAddress, parentAlbum: node.album, nodes: children, allAlbums: allAlbums, icon: icon, color: color)) {
                 HStack {
-                    Image(systemName: "folder.fill")
-                        .foregroundColor(.yellow)
+                    Image(systemName: "folder")
+                        .foregroundColor(Color.appTextSecondary)
                         .frame(width: 24)
                     Text(node.name)
                         .foregroundColor(.primary)
                         .fontWeight(.medium)
                     Spacer()
-                    Text("\(node.totalVideoCount)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.appDarkElevated)
-                        .cornerRadius(4)
+                    CountBadge(count: node.totalVideoCount)
                 }
             }
             .listRowBackground(Color.appDarkSurface)
-            .listRowSeparatorTint(Color.white.opacity(0.2))
+            .listRowSeparatorTint(Color.appSeparator)
         } else if let album = node.album, album.videoCount > 0 {
             NavigationLink(destination: RemoteVideoListView(serverName: album.name, serverAddress: serverAddress, albumID: album.id, allServerAlbums: allAlbums)) {
                 HStack {
@@ -245,17 +228,11 @@ struct NodeRowView: View {
                         .foregroundColor(.primary)
                         .fontWeight(.medium)
                     Spacer()
-                    Text("\(album.videoCount)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.appDarkElevated)
-                        .cornerRadius(4)
+                    CountBadge(count: album.videoCount)
                 }
             }
             .listRowBackground(Color.appDarkSurface)
-            .listRowSeparatorTint(Color.white.opacity(0.2))
+            .listRowSeparatorTint(Color.appSeparator)
         }
     }
 }

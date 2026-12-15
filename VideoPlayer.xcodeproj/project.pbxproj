@@ -215,7 +215,7 @@
 			mainGroup = 7934EB2A2DFFEE7100C306D1;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				7934EB602DFF000000000010 /* XCLocalSwiftPackageReference "../MediaServerKit" */,
+				7934EB602DFF000000000010 /* XCLocalSwiftPackageReference "Packages/MediaServerKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 7934EB342DFFEE7100C306D1 /* Products */;

@@ -80,10 +80,8 @@ class AppSettings: ObservableObject {
                 if savedShortsSize == 0 { self.shortsVideoFillScale = 0.0 }
                 else if savedShortsSize == 1 { self.shortsVideoFillScale = 0.5 }
                 else { self.shortsVideoFillScale = 1.0 }
-            } else if UserDefaults.standard.bool(forKey: "shortsVideoFillMode") {
-                self.shortsVideoFillScale = 1.0
             } else {
-                self.shortsVideoFillScale = 0.0
+                self.shortsVideoFillScale = 1.0
             }
         }
         if let array = UserDefaults.standard.array(forKey: Self.excludedTitleWordsKey) as? [String] {

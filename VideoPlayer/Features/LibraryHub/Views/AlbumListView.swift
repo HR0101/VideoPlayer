@@ -9,7 +9,7 @@ struct AlbumListView: View {
     @ObservedObject private var favorites = FavoritesManager.shared
     @ObservedObject private var shortsFavorites = ShortsFavoritesManager.shared
     
-    @State private var serverPin: String = ""
+    @State private var stepUp = false
     @State private var newAlbumName = ""
     @State private var isShowingCreateAlbumAlert = false
     @State private var albumToDelete: String?
@@ -21,7 +21,11 @@ struct AlbumListView: View {
     @State private var isUploadingAction = false
 
     @State private var isShowingPINPrompt = false
-    @State private var pinInput = ""
+    var localOnly = false
+    @State private var searchText = ""
+    private var matches: [RemoteAlbumInfo] {
+      serverManager.albums.filter { searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText) }
+    }
 
     @State private var showShutdownConfirm = false
 
@@ -31,8 +35,8 @@ struct AlbumListView: View {
     @AppStorage("isListViewMode") private var isListViewMode = false
 
     private let specialAlbums: [(type: AlbumType, name: String, icon: String)] = [
-        (.all, "すべてのビデオ", "square.stack.fill"),
-        (.trash, "ごみ箱", "trash.fill")
+        (.all, "すべてのビデオ", "square.stack"),
+        (.trash, "ごみ箱", "trash")
     ]
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -49,50 +53,83 @@ struct AlbumListView: View {
         return Array(repeating: GridItem(.flexible(), spacing: 16), count: count)
     }
 
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                AppBackground()
+    @ViewBuilder var body: some View {
+      if localOnly { content } else { NavigationStack { content } }
+    }
 
-                GeometryReader { geo in
-                    ScrollView {
-                        VStack(spacing: 36) {
-                            localSection(width: geo.size.width)
-                            serverSection(width: geo.size.width)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 24)
+    /// 引っ張って更新したとき。端末のアルバムは読み直し，サーバーのアルバムは取り直す．
+    /// （content の modifier の連なりに直接書くと，CI の Xcode で型の推論が時間切れになるため，切り出した）
+    private func refresh() async {
+        if localOnly {
+            videoManager.loadAlbums()
+        } else if let address = serverManager.currentAddress {
+            await serverManager.fetchAlbums(serverAddress: address)
+        }
+    }
+
+    /// 右上の表示切り替えと作成メニュー．
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarTrailing) {
+            HStack(spacing: 16) {
+                Button(action: {
+                    Haptics.light()
+                    withArkAnimation(ArkMotion.snappy) { isListViewMode.toggle() }
+                }) {
+                    Image(systemName: isListViewMode ? "square.grid.2x2" : "list.bullet")
+                        .foregroundStyle(Color.appIcon)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+
+                Menu {
+                    if localOnly { Button("端末に作成") { isShowingCreateAlbumAlert = true } }
+                    if !localOnly, serverManager.server?.address != nil {
+                        Button("サーバーに作成") { isShowingCreateServerAlbumAlert = true }
                     }
+                } label: {
+                    Image(systemName: "plus")
+                        .foregroundStyle(Color.appIcon)
                 }
             }
-            .navigationTitle("アルバム")
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(Color.appDarkBackground, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    HStack(spacing: 16) {
-                        Button(action: {
-                            Haptics.light()
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { isListViewMode.toggle() }
-                        }) {
-                            Image(systemName: isListViewMode ? "square.grid.2x2" : "list.bullet")
-                                .foregroundStyle(Color.appGold)
-                                .contentTransition(.symbolEffect(.replace))
-                        }
+        }
+    }
 
-                        Menu {
-                            Button("ローカルに作成") { isShowingCreateAlbumAlert = true }
-                            if serverManager.server?.address != nil {
-                                Button("サーバーに作成") { isShowingCreateServerAlbumAlert = true }
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                                .foregroundStyle(Color.appGold)
-                        }
+    /// 一覧の画面．modifier の連なりが長いと，CI の Xcode で型の推論が時間切れになるので，
+    /// 本体・確認のアラート・シートの 3 つに分けて組み立てる．
+    private var content: some View {
+        contentWithAlerts
+            .sheet(isPresented: $stepUp) { PINAuthSheet(stepUp: true) }
+            .sheet(isPresented: $isShowingPINPrompt) { PINAuthSheet(stepUp: false) }
+            .onAppear {
+                videoManager.loadAlbums()
+            }
+    }
+
+    /// 一覧の本体．タイトル・検索・引っ張って更新・ツールバーまで．
+    private var listContent: some View {
+        ZStack {
+            AppBackground()
+
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 36) {
+                        if localOnly { localSection(width: geo.size.width) }
+                        else { serverSection(width: geo.size.width) }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 24)
                 }
             }
+        }
+        .navigationTitle(localOnly ? "端末のアルバム" : "ファイル")
+        .searchable(text: $searchText, prompt: "ライブラリを検索")
+        .refreshable { await refresh() }
+        .toolbar { toolbarContent }
+    }
+
+    /// 作成・削除・サーバー停止の確認のアラート．
+    private var contentWithAlerts: some View {
+        listContent
             .alert("ローカルアルバム", isPresented: $isShowingCreateAlbumAlert) {
                 TextField("アルバム名", text: $newAlbumName)
                 Button("作成", action: createAlbum)
@@ -122,21 +159,6 @@ struct AlbumListView: View {
             } message: {
                 Text("Mac側のサーバーアプリを終了します。再起動するにはMacを直接操作する必要があります。")
             }
-            .alert("サーバーPIN", isPresented: $isShowingPINPrompt) {
-                TextField("PIN", text: $pinInput)
-                    .keyboardType(.numberPad)
-                Button("接続") {
-                    serverManager.submitPIN(pinInput.trimmingCharacters(in: .whitespaces))
-                    pinInput = ""
-                }
-                Button("キャンセル", role: .cancel) { pinInput = "" }
-            } message: {
-                Text("Macのサーバー画面に表示されているPINを入力してください。")
-            }
-            .onAppear {
-                videoManager.loadAlbums()
-            }
-        }
     }
 
     // MARK: - Local Section
@@ -150,8 +172,8 @@ struct AlbumListView: View {
                     ForEach(specialAlbums, id: \.type) { album in
                         localListRow(type: album.type, name: album.name, icon: album.icon)
                     }
-                    ForEach(videoManager.albums, id: \.self) { albumName in
-                        localListRow(type: .user(albumName), name: albumName, icon: "folder.fill")
+                    ForEach(videoManager.albums.filter { searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText) }, id: \.self) { albumName in
+                        localListRow(type: .user(albumName), name: albumName, icon: "folder")
                     }
                 }
             } else {
@@ -159,8 +181,8 @@ struct AlbumListView: View {
                     ForEach(specialAlbums, id: \.type) { album in
                         localGridCell(type: album.type, name: album.name, icon: album.icon)
                     }
-                    ForEach(videoManager.albums, id: \.self) { albumName in
-                        localGridCell(type: .user(albumName), name: albumName, icon: "folder.fill")
+                    ForEach(videoManager.albums.filter { searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText) }, id: \.self) { albumName in
+                        localGridCell(type: .user(albumName), name: albumName, icon: "folder")
                     }
                 }
             }
@@ -174,15 +196,20 @@ struct AlbumListView: View {
             if let server = serverManager.server, let address = server.address {
                 SectionHeaderView(
                     title: server.name,
-                    icon: "macmini.fill",
+                    icon: "macmini",
                     accessory: AnyView(
                         HStack(spacing: 14) {
                             if !serverManager.authRequired { LiveIndicator() }
+                            // 確認アラートが入るので、赤で目立たせず、他のアイコンと同じ控えめな線にする。
                             Button(action: { showShutdownConfirm = true }) {
-                                Image(systemName: "power.circle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(.red.opacity(0.85))
+                                Image(systemName: "power")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.appTextSecondary)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.appControl, in: Circle())
+                                    .minimumTapTarget()
                             }
+                            .accessibilityLabel("サーバーを停止")
                         }
                     )
                 )
@@ -192,146 +219,93 @@ struct AlbumListView: View {
                 } else if serverManager.isLoading {
                     loadingSkeleton(width: width)
                 } else if let errorMessage = serverManager.errorMessage {
-                    statusCard(icon: "exclamationmark.triangle.fill", title: "接続エラー", message: errorMessage) {
+                    statusCard(icon: "exclamationmark.triangle", title: "接続エラー", message: errorMessage) {
                         Haptics.light()
                         Task { await serverManager.fetchAlbums(serverAddress: address) }
                     }
                 } else {
-                    let libraryAlbums = serverManager.albums.filter { $0.name == "ALL VIDEOS" || $0.name == "ALL PHOTOS" }
-                    let videoAlbums = serverManager.albums.filter { ($0.type == "video" || $0.type == nil) && $0.name != "ALL VIDEOS" && $0.name != "ALL PHOTOS" }
-                    let photoAlbums = serverManager.albums.filter { $0.type == "photo" && $0.name != "ALL VIDEOS" && $0.name != "ALL PHOTOS" }
+                    let libraryAlbums = matches.filter { $0.name == "ALL VIDEOS" || $0.name == "ALL PHOTOS" }
+                    let videoAlbums = matches.filter { ($0.type == "video" || $0.type == nil) && $0.name != "ALL VIDEOS" && $0.name != "ALL PHOTOS" }
+                    let photoAlbums = matches.filter { $0.type == "photo" && $0.name != "ALL VIDEOS" && $0.name != "ALL PHOTOS" }
                     // 動画アルバムも「/」区切りの名前から階層ツリーを組む（写真と同じ扱い）。
                     let videoAlbumNodes = buildRemoteAlbumTree(from: videoAlbums)
                     let photoAlbumNodes = buildRemoteAlbumTree(from: photoAlbums)
 
-                    if isListViewMode {
+                    if !searchText.isEmpty {
+                      ForEach(matches) { album in
+                        serverListRow(album: album, address: address, icon: "folder")
+                      }
+                      MediaSearchResults(address: address, query: searchText, hasAlbums: !matches.isEmpty)
+                        .id(address)
+                    } else if isListViewMode {
                         LazyVStack(spacing: 12) {
-                            virtualListRow(title: "お気に入り", icon: "heart.fill", albumID: "FAVORITES", address: address, count: favorites.ids.count, tint: .pink)
-                            virtualListRow(title: "お気に入りショート", icon: "play.rectangle.fill", albumID: "SHORTS_FAVORITES", address: address, count: shortsFavorites.clips.count, tint: .pink)
-                            virtualListRow(title: "再生履歴", icon: "clock.arrow.circlepath", albumID: "HISTORY", address: address, count: nil, tint: .appGold)
+                            virtualListRow(title: "お気に入り", icon: "heart", albumID: "FAVORITES", address: address, count: favorites.ids.count)
+                            virtualListRow(title: "お気に入りショート", icon: "play.rectangle", albumID: "SHORTS_FAVORITES", address: address, count: shortsFavorites.clips.count)
+                            virtualListRow(title: "再生履歴", icon: "clock.arrow.circlepath", albumID: "HISTORY", address: address, count: nil)
                             ForEach(libraryAlbums) { album in
                                 let isPhoto = album.name == "ALL PHOTOS"
-                                serverListRow(album: album, address: address, icon: isPhoto ? "photo.on.rectangle.fill" : "film.stack.fill")
+                                serverListRow(album: album, address: address, icon: isPhoto ? "photo.on.rectangle" : "film.stack")
                             }
                             ForEach(videoAlbumNodes) { node in
-                                serverListNodeRow(node: node, address: address, leafIcon: "film.stack.fill", folderColor: .cyan)
+                                serverListNodeRow(node: node, address: address, leafIcon: "film.stack", folderColor: .appTextSecondary)
                             }
                             ForEach(photoAlbumNodes) { node in
-                                serverListNodeRow(node: node, address: address, leafIcon: "photo.on.rectangle.fill", folderColor: .orange)
+                                serverListNodeRow(node: node, address: address, leafIcon: "photo.on.rectangle", folderColor: .appTextSecondary)
                             }
                         }
                     } else {
                         LazyVGrid(columns: albumColumns(for: width), spacing: 16) {
-                            virtualGridCell(title: "お気に入り", icon: "heart.fill", albumID: "FAVORITES", address: address, count: favorites.ids.count, tint: .pink)
-                            virtualGridCell(title: "お気に入りショート", icon: "play.rectangle.fill", albumID: "SHORTS_FAVORITES", address: address, count: shortsFavorites.clips.count, tint: .pink)
-                            virtualGridCell(title: "再生履歴", icon: "clock.arrow.circlepath", albumID: "HISTORY", address: address, count: nil, tint: .appGold)
+                            virtualGridCell(title: "お気に入り", icon: "heart", albumID: "FAVORITES", address: address, count: favorites.ids.count)
+                            virtualGridCell(title: "お気に入りショート", icon: "play.rectangle", albumID: "SHORTS_FAVORITES", address: address, count: shortsFavorites.clips.count)
+                            virtualGridCell(title: "再生履歴", icon: "clock.arrow.circlepath", albumID: "HISTORY", address: address, count: nil)
                             ForEach(libraryAlbums) { album in
                                 let isPhoto = album.name == "ALL PHOTOS"
-                                serverGridCell(album: album, address: address, icon: isPhoto ? "photo.on.rectangle.fill" : "film.stack.fill")
+                                serverGridCell(album: album, address: address, icon: isPhoto ? "photo.on.rectangle" : "film.stack")
                             }
                             ForEach(videoAlbumNodes) { node in
-                                serverGridNodeCell(node: node, address: address, leafIcon: "film.stack.fill", folderColor: .cyan)
+                                serverGridNodeCell(node: node, address: address, leafIcon: "film.stack", folderColor: .appTextSecondary)
                             }
                             ForEach(photoAlbumNodes) { node in
-                                serverGridNodeCell(node: node, address: address, leafIcon: "photo.on.rectangle.fill", folderColor: .orange)
+                                serverGridNodeCell(node: node, address: address, leafIcon: "photo.on.rectangle", folderColor: .appTextSecondary)
                             }
                         }
                     }
                 }
             } else {
-                SectionHeaderView(title: "Mac サーバー", icon: "macmini.fill")
+                SectionHeaderView(title: "Mac サーバー", icon: "macmini")
                 serverSearchingCard
             }
         }
     }
 
-    // MARK: - サーバー探索中カード（レーダー風）
+    // MARK: - サーバー探索中カード
     private var serverSearchingCard: some View {
-        VStack(spacing: 20) {
-            RadarPulseView()
-                .frame(height: 110)
-
-            VStack(spacing: 6) {
-                Text("サーバーを探しています…")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                Text("同じWi-Fi内で AllServerForMac を起動すると\n自動的にここへ表示されます")
-                    .font(.caption)
-                    .foregroundStyle(Color.appTextSecondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(4)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 30)
-        .glassCard()
+        ServerSearchStatusView()
     }
 
     // MARK: - サーバーロックカード (PIN認証要求時)
     private var serverLockCard: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.shield.fill")
-                .font(.system(size: 44, weight: .light))
-                .foregroundStyle(AppTheme.goldGradient)
-                .symbolEffect(.pulse)
-                .shadow(color: Color.appGold.opacity(0.4), radius: 12)
-
-            Text("このサーバーは保護されています")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-            Text("接続するにはPINが必要です。")
-                .font(.caption)
-                .foregroundStyle(Color.appTextSecondary)
-
-            Button(action: { Haptics.light(); isShowingPINPrompt = true }) {
-                Text("PINを入力")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Color.appDarkBackground)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 12)
-                    .background(AppTheme.goldGradient)
-                    .clipShape(Capsule())
-                    .shadow(color: Color.appGold.opacity(0.35), radius: 10, x: 0, y: 4)
-            }
-            .buttonStyle(PressableCardStyle())
-            .padding(.top, 4)
+        NoticeCard(
+            icon: "lock",
+            title: "このサーバーは保護されています",
+            message: "接続するにはPINが必要です。",
+            actionTitle: "PINを入力"
+        ) {
+            isShowingPINPrompt = true
         }
-        .frame(maxWidth: .infinity)
-        .padding(28)
-        .glassCard()
     }
 
     // MARK: - 状態表示カード
     private func statusCard(icon: String, title: String, message: String, onRetry: (() -> Void)? = nil) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.title2)
-                .foregroundStyle(Color.appTextSecondary)
-            Text(title)
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(Color.appTextSecondary)
-                .multilineTextAlignment(.center)
-
-            if let onRetry {
-                Button(action: onRetry) {
-                    Label("再試行", systemImage: "arrow.clockwise")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Color.appDarkBackground)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 10)
-                        .background(AppTheme.goldGradient)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(PressableCardStyle())
-                .padding(.top, 6)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(24)
-        .glassCard()
+        NoticeCard(
+            icon: icon,
+            title: title,
+            message: message,
+            tone: .caution,
+            actionTitle: onRetry == nil ? nil : "再試行",
+            actionIcon: "arrow.clockwise",
+            action: onRetry
+        )
     }
 
     // MARK: - スケルトンローディング
@@ -349,7 +323,7 @@ struct AlbumListView: View {
         NavigationLink(destination: VideoGridView(albumType: type, albumName: name, videoManager: videoManager)) {
             HStack(spacing: 16) {
                 LocalAlbumCoverView(albumType: type, videoManager: videoManager, icon: icon,
-                                    color: type == .trash ? .gray : .appGold,
+                                    color: type == .trash ? .gray : .appTextSecondary,
                                     onCount: { localCounts[type.id] = $0 })
                     .frame(width: 64, height: 64)
                     .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusS, style: .continuous))
@@ -357,12 +331,12 @@ struct AlbumListView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(name)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appIcon)
                     if let count = localCounts[type.id] {
                         Text("\(count) 本")
                             .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(Color.appGold.opacity(0.85))
+                            .foregroundStyle(Color.appTextSecondary)
                     }
                 }
 
@@ -388,28 +362,26 @@ struct AlbumListView: View {
     private func localGridCell(type: AlbumType, name: String, icon: String) -> some View {
         NavigationLink(destination: VideoGridView(albumType: type, albumName: name, videoManager: videoManager)) {
             LocalAlbumCoverView(albumType: type, videoManager: videoManager, icon: icon,
-                                color: type == .trash ? .gray : .appGold,
-                                onCount: { localCounts[type.id] = $0 })
+                                color: type == .trash ? .gray : .appTextSecondary,
+                                onCount: { localCounts[type.id] = $0 },
+                                withScrim: true)
                 .aspectRatio(1, contentMode: .fill)
                 .frame(minWidth: 0, maxWidth: .infinity)
-                .overlay(AppTheme.bottomScrim)
                 .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        if let count = localCounts[type.id] {
-                            Text("\(count) 本")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(Color.appGold)
-                        }
+                    Text(name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appIcon)
+                        .lineLimit(1)
+                        .padding(12)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let count = localCounts[type.id] {
+                        CountBadge(count: count)
+                            .padding(10)
                     }
-                    .padding(12)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 5)
+                .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 0.5))
         }
         .buttonStyle(PressableCardStyle())
         .contextMenu {
@@ -426,18 +398,18 @@ struct AlbumListView: View {
     private func serverListRow(album: RemoteAlbumInfo, address: String, icon: String, displayName: String? = nil) -> some View {
         NavigationLink(destination: RemoteVideoListView(serverName: album.name, serverAddress: address, albumID: album.id, allServerAlbums: serverManager.albums)) {
             HStack(spacing: 16) {
-                ServerAlbumCoverView(serverAddress: address, coverVideoID: album.coverVideoID, icon: icon, color: .appGold)
+                ServerAlbumCoverView(serverAddress: address, coverVideoID: album.coverVideoID, icon: icon, color: .appTextSecondary)
                     .frame(width: 64, height: 64)
                     .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusS, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusS, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 0.5))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(displayName ?? album.name)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
+                    Text(displayName ?? album.libraryTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appIcon)
                     Text("\(album.videoCount) 項目")
                         .font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(Color.appGold.opacity(0.85))
+                        .foregroundStyle(Color.appTextSecondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -459,14 +431,13 @@ struct AlbumListView: View {
 
     private func serverGridCell(album: RemoteAlbumInfo, address: String, icon: String, displayName: String? = nil) -> some View {
         NavigationLink(destination: RemoteVideoListView(serverName: album.name, serverAddress: address, albumID: album.id, allServerAlbums: serverManager.albums)) {
-            ServerAlbumCoverView(serverAddress: address, coverVideoID: album.coverVideoID, icon: icon, color: .appGold)
+            ServerAlbumCoverView(serverAddress: address, coverVideoID: album.coverVideoID, icon: icon, color: .appTextSecondary, withScrim: true)
                 .aspectRatio(1, contentMode: .fill)
                 .frame(minWidth: 0, maxWidth: .infinity)
-                .overlay(AppTheme.bottomScrim)
                 .overlay(alignment: .bottomLeading) {
-                    Text(displayName ?? album.name)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
+                    Text(displayName ?? album.libraryTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appIcon)
                         .lineLimit(1)
                         .padding(12)
                 }
@@ -475,8 +446,7 @@ struct AlbumListView: View {
                         .padding(10)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 5)
+                .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 0.5))
         }
         .buttonStyle(PressableCardStyle())
         .contextMenu {
@@ -520,11 +490,11 @@ struct AlbumListView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(node.name)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appIcon)
                     Text("\(node.totalVideoCount) 項目")
                         .font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(Color.appGold.opacity(0.85))
+                        .foregroundStyle(Color.appTextSecondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -539,14 +509,13 @@ struct AlbumListView: View {
 
     private func serverFolderGridCell(node: AlbumNode, children: [AlbumNode], address: String, leafIcon: String, folderColor: Color) -> some View {
         NavigationLink(destination: RemoteAlbumFolderView(title: node.name, serverAddress: address, parentAlbum: node.album, nodes: children, allAlbums: serverManager.albums, icon: leafIcon, color: folderColor)) {
-            ServerFolderCoverView(serverAddress: address, coverVideoID: node.coverVideoID, color: folderColor)
+            ServerFolderCoverView(serverAddress: address, coverVideoID: node.coverVideoID, color: folderColor, withScrim: true)
             .aspectRatio(1, contentMode: .fill)
             .frame(minWidth: 0, maxWidth: .infinity)
-            .overlay(AppTheme.bottomScrim)
             .overlay(alignment: .bottomLeading) {
                 Text(node.name)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.appIcon)
                     .lineLimit(1)
                     .padding(12)
             }
@@ -559,8 +528,7 @@ struct AlbumListView: View {
                     .padding(10)
             }
             .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 1))
-            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 5)
+            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 0.5))
         }
         .buttonStyle(PressableCardStyle())
     }
@@ -632,46 +600,44 @@ struct AlbumListView: View {
     }
 
     // MARK: - 仮想アルバム (お気に入り・再生履歴)
-    private func virtualGridCell(title: String, icon: String, albumID: String, address: String, count: Int?, tint: Color) -> some View {
+    /// 写真を持たない仮想アルバムのタイル。面は平らな単色、記号は線の細い無彩色（色や光沢は付けない）。
+    private func virtualGridCell(title: String, icon: String, albumID: String, address: String, count: Int?) -> some View {
         NavigationLink(destination: RemoteVideoListView(serverName: title, serverAddress: address, albumID: albumID, allServerAlbums: serverManager.albums)) {
             ZStack {
-                LinearGradient(colors: [tint.opacity(0.35), Color.appDarkSurface], startPoint: .topLeading, endPoint: .bottomTrailing)
+                Color.appDarkSurface
                 Image(systemName: icon)
-                    .font(.system(size: 44, weight: .light))
-                    .foregroundStyle(tint)
-                    .shadow(color: tint.opacity(0.5), radius: 12)
+                    .font(.system(size: 44, weight: .ultraLight))
+                    .foregroundStyle(Color.appTextTertiary)
             }
             .aspectRatio(1, contentMode: .fill)
             .frame(minWidth: 0, maxWidth: .infinity)
-            .overlay(AppTheme.bottomScrim)
             .overlay(alignment: .bottomLeading) {
                 Text(title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.appIcon)
                     .lineLimit(1)
                     .padding(12)
             }
             .overlay(alignment: .topTrailing) {
                 if let count = count {
-                    CountBadge(count: count, tint: LinearGradient(colors: [tint, tint.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+                    CountBadge(count: count)
                         .padding(10)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 1))
-            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 5)
+            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusL, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 0.5))
         }
         .buttonStyle(PressableCardStyle())
     }
 
-    private func virtualListRow(title: String, icon: String, albumID: String, address: String, count: Int?, tint: Color) -> some View {
+    private func virtualListRow(title: String, icon: String, albumID: String, address: String, count: Int?) -> some View {
         NavigationLink(destination: RemoteVideoListView(serverName: title, serverAddress: address, albumID: albumID, allServerAlbums: serverManager.albums)) {
             HStack(spacing: 16) {
                 ZStack {
-                    LinearGradient(colors: [tint.opacity(0.35), Color.appDarkSurface], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Color.appDarkElevated
                     Image(systemName: icon)
                         .font(.system(size: 26, weight: .light))
-                        .foregroundStyle(tint)
+                        .foregroundStyle(Color.appTextSecondary)
                 }
                 .frame(width: 64, height: 64)
                 .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusS, style: .continuous))
@@ -679,12 +645,12 @@ struct AlbumListView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.appIcon)
                     if let count = count {
                         Text("\(count) 項目")
                             .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(tint.opacity(0.9))
+                            .foregroundStyle(Color.appTextSecondary)
                     }
                 }
                 Spacer()
@@ -717,7 +683,21 @@ struct AlbumListView: View {
     }
     private func deleteServerAlbum(album: RemoteAlbumInfo, address: String) {
         Task {
-            _ = try? await ServerAPI.deleteAlbum(serverAddress: address, albumID: album.id)
+            do {
+              guard try await ServerAPI.deleteAlbum(serverAddress: address, albumID: album.id) else {
+                serverManager.errorMessage = "アルバムを削除できませんでした．"
+                return
+              }
+            } catch ServerAPI.AccessError.stepUp {
+              stepUp = true
+              return
+            } catch ServerAPI.AccessError.sessionExpired {
+              await serverManager.fetchAlbums(serverAddress: address)
+              return
+            } catch {
+              serverManager.errorMessage = "接続を確認してから再試行してください．"
+              return
+            }
             await serverManager.fetchAlbums(serverAddress: address)
         }
     }
@@ -735,3 +715,58 @@ struct AlbumListView: View {
 }
 
 // MARK: - レーダー風パルスアニメーション
+
+extension RemoteAlbumInfo {
+  var libraryTitle: String {
+    switch name {
+    case "ALL VIDEOS": return "すべての動画"
+    case "ALL PHOTOS": return "すべての写真"
+    default: return name
+    }
+  }
+}
+
+private struct MediaSearchResults: View {
+  let address: String
+  let query: String
+  let hasAlbums: Bool
+  @EnvironmentObject private var manager: ServerConnectionViewModel
+  @StateObject private var mediaSearch = RemoteVideoListViewModel()
+
+  var body: some View {
+    let results = mediaSearch.videos.filter { $0.filename.localizedCaseInsensitiveContains(query) }
+    LazyVStack(alignment: .leading) {
+      if mediaSearch.isLoading {
+        ProgressView()
+      } else if let error = mediaSearch.errorMessage {
+        ArkErrorBanner(message: error, actionTitle: "再試行") { Task { await load() } }
+      } else if results.isEmpty && !hasAlbums {
+        ContentUnavailableView.search(text: query)
+      }
+      ForEach(results) { video in
+        if let album = manager.albums.first(where: { $0.name == (video.isPhoto ? "ALL PHOTOS" : "ALL VIDEOS") }) {
+          NavigationLink {
+            RemoteVideoListView(serverName: album.name, serverAddress: address, albumID: album.id,
+                                allServerAlbums: manager.albums, initialVideoToPlay: video)
+          } label: {
+            HStack {
+              RemoteVideoThumbnailView(thumbnailURL: ServerAuth.mediaURL(address: address, path: "/thumbnail/\(video.id)"),
+                                       duration: video.duration, forceSquare: false).frame(width: 96, height: 60)
+              Text(video.filename).font(.subheadline).lineLimit(2)
+              Spacer()
+              Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }.contentShape(Rectangle())
+          }.buttonStyle(.plain)
+        }
+      }
+    }
+    .task { await load() }
+    .onChange(of: mediaSearch.sessionExpired) { _, expired in
+      if expired { Task { await manager.fetchAlbums(serverAddress: address) } }
+    }
+  }
+
+  private func load() async {
+    await mediaSearch.fetchVideos(serverAddress: address, albumID: "SEARCH", allServerAlbums: manager.albums)
+  }
+}

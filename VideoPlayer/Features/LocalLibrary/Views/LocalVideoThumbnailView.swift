@@ -8,7 +8,7 @@ struct LocalVideoThumbnailView: View {
     @State private var duration: String?
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack(alignment: .bottomTrailing) {
             ZStack(alignment: .center) {
                 if let thumbnail = thumbnail {
                     Image(uiImage: thumbnail)
@@ -17,7 +17,7 @@ struct LocalVideoThumbnailView: View {
                         .transition(.opacity)
                 } else {
                     Rectangle()
-                        .foregroundColor(.white.opacity(0.06))
+                        .foregroundColor(ArkTheme.control)
                         .shimmer()
                 }
             }

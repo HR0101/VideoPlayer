@@ -31,11 +31,12 @@ enum ThumbnailOption: Int, CaseIterable, Identifiable {
     var id: Int { self.rawValue }
     var description: String {
         switch self {
-        case .initial: return "最初のサムネ"
-        case .threeSeconds: return "3秒後のサムネ"
-        case .tenSeconds: return "10秒後のサムネ"
-        case .midpoint: return "中間のサムネ"
-        case .random: return "ランダムな秒数"
+        // 選択肢は「サムネイルの取得位置」の値として並ぶので、短く言い切る。
+        case .initial: return "最初"
+        case .threeSeconds: return "3秒後"
+        case .tenSeconds: return "10秒後"
+        case .midpoint: return "中間"
+        case .random: return "ランダム"
         }
     }
 }

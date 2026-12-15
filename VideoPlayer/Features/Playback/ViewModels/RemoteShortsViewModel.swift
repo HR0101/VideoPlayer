@@ -22,8 +22,7 @@ final class RemoteShortsViewModel: ObservableObject {
     private var pendingInitialStartTime: Double?
     private var advanceTask: Task<Void, Never>?
     // 次の動画の先読み用（隠しプレイヤーでデータ／サーバーを温めるだけ。差し替え・使い回しはしない）
-    private var preloadPlayer: AVPlayer?
-    private var preloadedURL: URL?
+    private var preloadPlayers: [AVPlayer] = []
     private var preloadTask: Task<Void, Never>?
     private var lastFastSeekTime = Date.distantPast
     private let requestedInitialVideo: RemoteVideoInfo?
@@ -84,8 +83,7 @@ final class RemoteShortsViewModel: ObservableObject {
         player.pause()
         advanceTask?.cancel()
         preloadTask?.cancel()
-        preloadPlayer?.replaceCurrentItem(with: nil)
-        preloadPlayer = nil
+        preloadPlayers.removeAll()
     }
 
     func jumpToVideo(_ video: RemoteVideoInfo, startTime: Double? = nil) {
@@ -146,9 +144,7 @@ final class RemoteShortsViewModel: ObservableObject {
         statusObserver = nil
         // 現在のクリップを読み込む間は先読みを止め、帯域を新しい動画に優先的に回す
         preloadTask?.cancel()
-        preloadPlayer?.replaceCurrentItem(with: nil)
-        preloadPlayer = nil
-        preloadedURL = nil
+        preloadPlayers.removeAll()
 
         if shuffledVideos.isEmpty { return }
         // 別クリップに切り替わるので、シークバー（progress）とスクラブ状態をリセットする。
@@ -185,7 +181,7 @@ final class RemoteShortsViewModel: ObservableObject {
         // 単一プレイヤーを使い回し、毎回新しいアイテムを作って差し替える（スライドショーと同じ確実な方式）。
         // プレイヤー自体を差し替えると黒画面、プリロード済みアイテムの使い回しは再生が止まる原因になるため、
         // ここでは使い回さず作り直す。次の動画の読み込みはサーバー側を温めて速くする。
-        let item = AVPlayerItem(url: url)
+        let item = ServerAuth.mediaPlayerItem(url: url, address: serverAddress)
         let dur = v.duration
         if let requestedStartTime {
             startTarget = clampedClipStartTime(requestedStartTime, duration: dur)
@@ -201,11 +197,15 @@ final class RemoteShortsViewModel: ObservableObject {
         }
 
         self.clipStartTime = startTarget
+        // 実時間ではなく動画の時間で区間を区切り，倍速再生でも終端通知で次に進む．
+        item.forwardPlaybackEndTime = CMTime(seconds: clipStartTime + effectiveClipDuration, preferredTimescale: 600)
         player.replaceCurrentItem(with: item)
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            DispatchQueue.main.async { self.next() }
+            Task { @MainActor in
+              guard let self, self.player.currentItem === item, self.isPlaying else { return }
+              self.next()
+            }
         }
 
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
@@ -246,7 +246,6 @@ final class RemoteShortsViewModel: ObservableObject {
                         if self.player.currentItem == observedItem {
                             self.player.play()
                             self.isPlaying = true
-                            self.scheduleAdvance()
                         }
                     }
                 }
@@ -267,44 +266,18 @@ final class RemoteShortsViewModel: ObservableObject {
     }
 
     private func preloadNext() {
-        guard shuffledVideos.count > 1 else { return }
-        let nextIndex = (index + 1) % shuffledVideos.count
-        guard nextIndex != index, nextIndex < shuffledVideos.count else { return }
-        let nextV = shuffledVideos[nextIndex]
-        guard let nextUrl = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(nextV.id)") else { return }
-        if preloadedURL == nextUrl, preloadPlayer != nil { return }
-
-        // サーバー側を温める（HDDスピンアップ/OSキャッシュ）
-        ServerAuth.prewarm(address: serverAddress, videoIDs: [nextV.id])
-
-        // 隠しプレイヤーで次の動画の頭出しデータを先読み（映像なし・無音、バッファ上限を小さく）。
-        // 差し替えも item の使い回しもしない「温め専用」。送り時は本体が新しい item を読むので
-        // 黒画面・再生停止は起きず、サーバー/接続が温まっているぶん読み込みが速くなる。
-        let item = AVPlayerItem(url: nextUrl)
-        item.preferredForwardBufferDuration = 4
-        let p = AVPlayer(playerItem: item)
-        p.isMuted = true
-        p.automaticallyWaitsToMinimizeStalling = true
-        preloadPlayer?.replaceCurrentItem(with: nil)
-        preloadPlayer = p
-        preloadedURL = nextUrl
-    }
-
-    private func scheduleAdvance() {
-        advanceTask?.cancel()
-        // 動画の自然な終端まで再生するクリップ（1分未満の動画など）は、ウォールクロックの
-        // タイマーを張らず endObserver の自然終了に任せる。タイマーだと、バッファリングで
-        // 再生が遅れたぶん終端より手前で発火し、動画が途中で切れてしまうため。
-        if let duration = currentVideo?.duration, duration.isFinite,
-           duration - clipStartTime <= clipDuration + 0.5 {
-            return
-        }
-        let remaining = max(0.1, effectiveClipDuration - max(0, player.currentTime().seconds - clipStartTime))
-        advanceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
-            if Task.isCancelled { return }
-            await MainActor.run { self?.next() }
-        }
+      let count = shuffledVideos.count
+      guard count > 1 else { return }
+      let neighbors = Set([(index + count - 1) % count, (index + 1) % count])
+      preloadPlayers = neighbors.compactMap { position in
+        let video = shuffledVideos[position]
+        guard let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)") else { return nil }
+        let item = ServerAuth.mediaPlayerItem(url: url, address: serverAddress)
+        item.preferredForwardBufferDuration = 2
+        let preview = AVPlayer(playerItem: item)
+        preview.isMuted = true
+        return preview
+      }
     }
 
     func next() {
@@ -325,7 +298,6 @@ final class RemoteShortsViewModel: ObservableObject {
             pause()
         } else {
             player.play()
-            scheduleAdvance()
             isPlaying = true
         }
     }
@@ -345,9 +317,8 @@ final class RemoteShortsViewModel: ObservableObject {
         let safePercent = duration > 0.2 ? min(max(percent, 0), 0.99) : max(percent, 0)
         let targetSeconds = clipStartTime + (duration * safePercent)
         player.seek(to: CMTime(seconds: targetSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-            guard let self, finished else { return }
+            guard let self, finished, self.isPlaying else { return }
             self.progress = safePercent
-            self.scheduleAdvance()
         }
     }
 

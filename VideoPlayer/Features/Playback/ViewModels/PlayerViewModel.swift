@@ -4,6 +4,7 @@ import Combine
 @MainActor
 final class PlayerViewModel: ObservableObject {
     @Published var player = AVPlayer()
+    @Published var playbackError: String?
     @Published var isPlaying = false
     @Published var isReadyToPlay = false
 
@@ -12,12 +13,14 @@ final class PlayerViewModel: ObservableObject {
 
     var onEnded: (() -> Void)?
 
+    private let serverAddress: String?
     private var cancellables = Set<AnyCancellable>()
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
     private var lastFastSeekTime = Date.distantPast
 
-    init(videoURL: URL, startAt: Double = 0) {
+    init(videoURL: URL, serverAddress: String? = nil, startAt: Double = 0) {
+        self.serverAddress = serverAddress
         addPeriodicObserver()
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main
@@ -46,10 +49,11 @@ final class PlayerViewModel: ObservableObject {
     private func setupPlayer(with url: URL, startAt: Double = 0) {
         Task {
             do {
-                let asset = AVURLAsset(url: url)
+                let asset = ServerAuth.mediaAsset(url: url, address: serverAddress)
                 let isPlayable = try await asset.load(.isPlayable)
 
-                if isPlayable {
+                guard isPlayable else { throw URLError(.cannotDecodeContentData) }
+                do {
                     let playerItem = AVPlayerItem(asset: asset)
                     self.player.replaceCurrentItem(with: playerItem)
                     if startAt > 0 {
@@ -66,7 +70,7 @@ final class PlayerViewModel: ObservableObject {
                     player.play()
                 }
             } catch {
-                print("Error loading video asset: \(error)")
+                playbackError = "動画を開けません．接続とファイル形式を確認してください．"
             }
         }
     }
@@ -77,9 +81,10 @@ final class PlayerViewModel: ObservableObject {
 
         Task {
             do {
-                let asset = AVURLAsset(url: newURL)
+                let asset = ServerAuth.mediaAsset(url: newURL, address: serverAddress)
                 let isPlayable = try await asset.load(.isPlayable)
-                if isPlayable {
+                guard isPlayable else { throw URLError(.cannotDecodeContentData) }
+                do {
                     let playerItem = AVPlayerItem(asset: asset)
                     self.player.replaceCurrentItem(with: playerItem)
 
@@ -96,14 +101,16 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func changeVideo(to newURL: URL, startAt: Double = 0) {
+        playbackError = nil
         isReadyToPlay = false
         currentTime = 0
         duration = 0
         Task {
             do {
-                let asset = AVURLAsset(url: newURL)
+                let asset = ServerAuth.mediaAsset(url: newURL, address: serverAddress)
                 let isPlayable = try await asset.load(.isPlayable)
-                if isPlayable {
+                guard isPlayable else { throw URLError(.cannotDecodeContentData) }
+                do {
                     let playerItem = AVPlayerItem(asset: asset)
                     self.player.replaceCurrentItem(with: playerItem)
                     let target = CMTime(seconds: max(0, startAt), preferredTimescale: 600)
@@ -112,7 +119,7 @@ final class PlayerViewModel: ObservableObject {
                     self.player.play()
                 }
             } catch {
-                print("Error changing video: \(error)")
+                playbackError = "動画を切り替えられませんでした．"
             }
         }
     }

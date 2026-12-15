@@ -3,6 +3,35 @@ import MediaServerKit
 
 // MARK: - API通信マネージャー
 enum ServerAPI {
+    enum AccessError: Error { case sessionExpired, stepUp }
+
+    // 旧版では削除権限不足にも401が返るため，閲覧権限を確認して区別する．
+    private static func performDeletion(_ request: URLRequest, address: String) async throws -> Bool {
+      var request = request
+      request.httpShouldHandleCookies = false
+      if let pin = await ServerAuth.takeDeletionPIN(for: address) {
+        request.setValue(pin, forHTTPHeaderField: "X-Auth-PIN")
+      }
+      let (data, response) = try await URLSession.shared.data(for: request)
+      guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+      if http.statusCode == 403 {
+        let reason = try? JSONDecoder().decode([String: String].self, from: data)["error"]
+        if reason == "forbidden_host" || reason == "forbidden_origin" { return false }
+        throw AccessError.stepUp
+      }
+      if http.statusCode == 401, let url = URL(string: address + "/albums") {
+        var check = ServerAuth.request(url, address: address)
+        check.cachePolicy = .reloadIgnoringLocalCacheData
+        let (_, reply) = try await URLSession.shared.data(for: check)
+        switch (reply as? HTTPURLResponse)?.statusCode {
+        case 200: throw AccessError.stepUp
+        case 401: throw AccessError.sessionExpired
+        default: return false
+        }
+      }
+      return http.statusCode == 200
+    }
+
 
     static func createAlbum(serverAddress: String, name: String, type: String) async throws -> Bool {
         guard let url = URL(string: "\(serverAddress)/albums/create") else { return false }
@@ -23,8 +52,7 @@ enum ServerAPI {
         request.httpMethod = "DELETE"
         if let pin = ServerAuth.pin(for: serverAddress) { request.setValue(pin, forHTTPHeaderField: "X-Auth-PIN") }
 
-        let (_, response) = try await URLSession.shared.data(for: request)
-        return (response as? HTTPURLResponse)?.statusCode == 200
+        return try await performDeletion(request, address: serverAddress)
     }
 
     static func moveVideos(serverAddress: String, videoIDs: [String], sourceAlbumID: String, targetAlbumID: String) async throws -> Bool {
@@ -53,8 +81,7 @@ enum ServerAPI {
         let body = DelReq(videoIds: videoIDs, albumId: albumID)
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (_, response) = try await URLSession.shared.data(for: request)
-        return (response as? HTTPURLResponse)?.statusCode == 200
+        return try await performDeletion(request, address: serverAddress)
     }
 
     static func deleteVideosCompletely(serverAddress: String, videoIDs: [String]) async throws -> Bool {
@@ -68,8 +95,7 @@ enum ServerAPI {
         let body = DelReq(videoIds: videoIDs)
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (_, response) = try await URLSession.shared.data(for: request)
-        return (response as? HTTPURLResponse)?.statusCode == 200
+        return try await performDeletion(request, address: serverAddress)
     }
 
     // URLSessionUploadTaskを使用してメモリを節約

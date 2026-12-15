@@ -3,6 +3,7 @@ import UIKit
 
 private struct RemoteChapterThumbnailView: View {
   let url: URL?
+  let serverAddress: String
   let isCurrent: Bool
   let timeText: String
   let action: () -> Void
@@ -34,11 +35,10 @@ private struct RemoteChapterThumbnailView: View {
       .overlay {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
           .stroke(
-            isCurrent ? Color.appGold : Color.white.opacity(0.16),
-            lineWidth: isCurrent ? 3 : 1
+            isCurrent ? Color.appGold : Color.appSeparator,
+            lineWidth: isCurrent ? 2 : 0.5
           )
       }
-      .shadow(color: isCurrent ? Color.appGold.opacity(0.28) : .clear, radius: 10)
     }
     .buttonStyle(.plain)
     .accessibilityLabel("\(timeText)へ移動")
@@ -78,7 +78,7 @@ private struct RemoteChapterThumbnailView: View {
     for attempt in 0..<maximumLoadAttempts {
       if Task.isCancelled { return }
       do {
-        var request = URLRequest(url: url)
+        var request = ServerAuth.request(url, address: serverAddress)
         request.cachePolicy = attempt == 0
           ? .returnCacheDataElseLoad
           : .reloadIgnoringLocalCacheData
@@ -137,8 +137,15 @@ struct RemoteControlView: View {
             } else if viewModel.isLoading && !viewModel.playbackState.isAvailable {
               ProgressView("Macの状態を確認中…")
                 .tint(Color.appGold)
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 .padding(.top, 120)
+            } else if viewModel.variantState.isAvailable, let serverAddress {
+              // 差分切り替え再生が動いているときは、通常再生のリモコンではなく
+              // 「どの差分を見せるか」を選ぶ盤面に差し替える。
+              RemoteVariantControlView(
+                viewModel: viewModel,
+                serverAddress: serverAddress
+              )
             } else if viewModel.playbackState.isAvailable {
               nowPlayingView
             } else {
@@ -154,9 +161,6 @@ struct RemoteControlView: View {
         }
       }
       .navigationTitle("Macリモコン")
-      .toolbarColorScheme(.dark, for: .navigationBar)
-      .toolbarBackground(Color.appDarkBackground, for: .navigationBar)
-      .toolbarBackground(.visible, for: .navigationBar)
     }
     .onAppear {
       scrubPosition = viewModel.playbackState.currentTime
@@ -165,9 +169,6 @@ struct RemoteControlView: View {
     }
     .onChange(of: serverAddress) { _, address in
       viewModel.start(serverAddress: address)
-    }
-    .onDisappear {
-      viewModel.stop()
     }
     .onChange(of: viewModel.playbackState.currentTime) { _, currentTime in
       if !isScrubbing { scrubPosition = currentTime }
@@ -178,30 +179,27 @@ struct RemoteControlView: View {
   }
 
   private var unavailableServerView: some View {
-    statusCard(
-      icon: "wifi.slash",
-      title: "Macが見つかりません",
-      message: "Mac側でサーバーを起動し，iPhoneを同じWi-Fiへ接続してください．"
-    )
+    ServerSearchStatusView()
   }
 
   private var idleView: some View {
-    VStack(spacing: 20) {
-      statusCard(
+    VStack(spacing: 16) {
+      NoticeCard(
         icon: "display",
         title: "再生待機中",
-        message: "アルバムで動画を長押しし，「Macで再生」を選ぶとここから操作できます．"
+        message: """
+          アルバムで動画を長押しし，「Macで再生」を選ぶとここから操作できます．
+          差分動画は，アルバムの「差分動画を探す」で Mac を選んで再生すると，\
+          ここから見せる1本を切り替えられます．
+          """
       )
       Button {
-        navState.selectedTab = 2
+        navState.isShowingRemote = false
+        navState.selectedTab = .album
       } label: {
-        Label("動画を選ぶ", systemImage: "square.stack.fill")
-          .font(.headline)
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 14)
+        Label("動画を選ぶ", systemImage: "square.stack")
       }
-      .buttonStyle(.borderedProminent)
-      .tint(Color.appGold)
+      .buttonStyle(AppPrimaryButtonStyle(fullWidth: true))
     }
   }
 
@@ -219,25 +217,28 @@ struct RemoteControlView: View {
   private var chapterTimelineView: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Label("シーンから移動", systemImage: "rectangle.stack.fill")
+        Label("シーンから移動", systemImage: "rectangle.stack")
           .font(.headline)
-          .foregroundStyle(.white)
+          .foregroundStyle(Color.appIcon)
         Spacer()
         Text("10分割")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(Color.appGold)
+          .font(.caption.weight(.medium))
+          .foregroundStyle(Color.appTextSecondary)
       }
 
       ScrollView(.horizontal) {
         LazyHStack(spacing: 12) {
           ForEach(Array(chapterTimes.enumerated()), id: \.offset) { _, time in
-            RemoteChapterThumbnailView(
-              url: chapterThumbnailURL(at: time),
-              isCurrent: isCurrentChapter(time),
-              timeText: timeText(time)
-            ) {
-              scrubPosition = time
-              Task { await viewModel.send(action: .seekTo, value: time) }
+            if let serverAddress {
+              RemoteChapterThumbnailView(
+                url: chapterThumbnailURL(at: time),
+                serverAddress: serverAddress,
+                isCurrent: isCurrentChapter(time),
+                timeText: timeText(time)
+              ) {
+                scrubPosition = time
+                Task { await viewModel.send(action: .seekTo, value: time) }
+              }
             }
           }
         }
@@ -251,16 +252,16 @@ struct RemoteControlView: View {
   private var playbackInformation: some View {
     VStack(spacing: 8) {
       Text(viewModel.playbackState.title ?? "再生中の動画")
-        .font(.title3.weight(.bold))
-        .foregroundStyle(.white)
+        .font(.title3.weight(.semibold))
+        .foregroundStyle(Color.appIcon)
         .lineLimit(2)
         .multilineTextAlignment(.center)
       Label(
         viewModel.playbackState.isPlaying ? "Macで再生中" : "一時停止中",
         systemImage: viewModel.playbackState.isPlaying ? "play.fill" : "pause.fill"
       )
-      .font(.caption.weight(.semibold))
-      .foregroundStyle(Color.appGold)
+      .font(.caption.weight(.medium))
+      .foregroundStyle(Color.appTextSecondary)
     }
   }
 
@@ -283,7 +284,7 @@ struct RemoteControlView: View {
         Text("−" + timeText(max(viewModel.playbackState.duration - scrubPosition, 0)))
       }
       .font(.caption.monospacedDigit())
-      .foregroundStyle(.white.opacity(0.65))
+      .foregroundStyle(Color.appTextSecondary)
     }
   }
 
@@ -306,7 +307,7 @@ struct RemoteControlView: View {
           .font(.system(size: 28, weight: .bold))
           .foregroundStyle(.black)
           .frame(width: primaryControlButtonSize, height: primaryControlButtonSize)
-          .background(Color.appGold, in: Circle())
+          .background(Color.white.opacity(0.94), in: Circle())
       }
       .accessibilityLabel(viewModel.playbackState.isPlaying ? "一時停止" : "再生")
       controlButton(icon: "goforward.10", accessibilityLabel: "10秒進む") {
@@ -329,8 +330,9 @@ struct RemoteControlView: View {
       } label: {
         Image(systemName: viewModel.playbackState.isMuted ? "speaker.slash.fill" : "speaker.wave.1.fill")
           .frame(width: 28)
+          .minimumTapTarget()
       }
-      .foregroundStyle(viewModel.playbackState.isMuted ? Color.appGold : .white)
+      .foregroundStyle(viewModel.playbackState.isMuted ? Color.appGold : .primary)
       .accessibilityLabel(viewModel.playbackState.isMuted ? "ミュートを解除" : "ミュート")
 
       Slider(
@@ -346,59 +348,29 @@ struct RemoteControlView: View {
       .tint(Color.appGold)
 
       Image(systemName: "speaker.wave.3.fill")
-        .foregroundStyle(.white.opacity(0.8))
+        .foregroundStyle(Color.appTextSecondary)
     }
-    .padding(18)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+    .padding(16)
+    .glassCard(cornerRadius: AppTheme.radiusM)
   }
 
   private var closeButton: some View {
-    Button(role: .destructive) {
+    Button {
       Task { await viewModel.send(action: .close) }
     } label: {
       Label("Macのプレイヤーを閉じる", systemImage: "xmark.circle")
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
     }
-    .buttonStyle(.bordered)
-  }
-
-  private func statusCard(icon: String, title: String, message: String) -> some View {
-    VStack(spacing: 18) {
-      Image(systemName: icon)
-        .font(.system(size: 56, weight: .light))
-        .foregroundStyle(Color.appGold)
-      Text(title)
-        .font(.title2.weight(.bold))
-        .foregroundStyle(.white)
-      Text(message)
-        .font(.body)
-        .foregroundStyle(.white.opacity(0.68))
-        .multilineTextAlignment(.center)
-        .lineSpacing(4)
-    }
-    .frame(maxWidth: .infinity)
-    .padding(.horizontal, 24)
-    .padding(.vertical, 36)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
+    .buttonStyle(AppSecondaryButtonStyle(fullWidth: true))
   }
 
   private func errorView(message: String) -> some View {
-    HStack(alignment: .top, spacing: 12) {
-      Image(systemName: "exclamationmark.triangle.fill")
-        .foregroundStyle(.yellow)
-      Text(message)
-        .font(.subheadline)
-        .foregroundStyle(.white)
-      Spacer(minLength: 0)
-      Button("再試行") {
-        Task { await viewModel.refresh(showLoading: true) }
-      }
-      .font(.subheadline.weight(.bold))
-      .foregroundStyle(Color.appGold)
+    NoticeBanner(
+      message: message,
+      tone: .caution,
+      actionTitle: "再試行"
+    ) {
+      Task { await viewModel.refresh(showLoading: true) }
     }
-    .padding(16)
-    .background(Color.red.opacity(0.28), in: RoundedRectangle(cornerRadius: 16))
   }
 
   private func controlButton(
@@ -412,9 +384,9 @@ struct RemoteControlView: View {
     } label: {
       Image(systemName: icon)
         .font(.system(size: 20, weight: .semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(Color.appIcon)
         .frame(width: controlButtonSize, height: controlButtonSize)
-        .background(Color.white.opacity(0.1), in: Circle())
+        .background(Color.appControl, in: Circle())
     }
     .disabled(!isEnabled)
     .opacity(isEnabled ? 1 : 0.3)

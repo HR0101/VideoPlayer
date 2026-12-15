@@ -56,9 +56,12 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
         self.clips = ShortsFavoritesManager.shared.clips
         self.index = min(max(0, initialIndex), max(0, clips.count - 1))
 
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            DispatchQueue.main.async { self.next() }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+            guard let item = notification.object as? AVPlayerItem else { return }
+            Task { @MainActor in
+              guard let self, self.isPlaying, self.player.currentItem === item else { return }
+              self.next()
+            }
         }
 
         setupTimeObserver()
@@ -121,7 +124,7 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
 
         let oldPlayer = self.player
 
-        self.player = AVPlayer(url: url)
+        self.player = ServerAuth.mediaPlayer(url: url, address: serverAddress)
         self.clipStartTime = clip.startTime
         self.clipDuration = clip.endTime - clip.startTime
 
@@ -140,6 +143,8 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
             return
         }
 
+        // 実時間ではなく動画の時間で区間を区切り，倍速再生でも終端通知で次に進む．
+        item.forwardPlaybackEndTime = CMTime(seconds: clipStartTime + effectiveClipDuration, preferredTimescale: 600)
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             guard let self else { return }
             DispatchQueue.main.async {
@@ -164,22 +169,10 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
                         if self.player.currentItem == observedItem {
                             self.player.play()
                             self.isPlaying = true
-                            self.scheduleAdvance()
                         }
                     }
                 }
             }
-        }
-    }
-
-    private func scheduleAdvance() {
-        advanceTask?.cancel()
-        let remaining = max(0.1, effectiveClipDuration - max(0, player.currentTime().seconds - clipStartTime))
-        advanceTask = Task { [weak self] in
-            guard let self = self else { return }
-            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
-            if Task.isCancelled { return }
-            await MainActor.run { self.next() }
         }
     }
 
@@ -201,7 +194,6 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
             pause()
         } else {
             player.play()
-            scheduleAdvance()
             isPlaying = true
         }
     }
@@ -220,10 +212,7 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
         let safePercent = duration > 0.2 ? min(max(percent, 0), 0.99) : max(percent, 0)
         let targetSec = clipStartTime + (duration * safePercent)
         progress = safePercent
-        player.seek(to: CMTime(seconds: targetSec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-            guard let self, finished else { return }
-            self.scheduleAdvance()
-        }
+        player.seek(to: CMTime(seconds: targetSec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func fastSeek(to percent: Double) {

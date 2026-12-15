@@ -1,47 +1,95 @@
 import SwiftUI
 import UIKit
 
-// MARK: - アプリ全体のデザインシステム
-// macOS版の造形を受け継いだ「ダーク・ネオモーフィズム」。
-// 色・角丸・グラデーション・カードスタイル・アニメーションをここに集約する。
+enum ArkMotion {
+  static let quick = Animation.easeOut(duration: 0.16)
+  static let standard = Animation.easeInOut(duration: 0.24)
+  static let snappy = Animation.spring(response: 0.26, dampingFraction: 0.84)
+  static let smooth = Animation.spring(response: 0.36, dampingFraction: 0.86)
+  static let sheet = Animation.spring(response: 0.40, dampingFraction: 0.88)
+}
 
-// MARK: - カラーパレット
+@MainActor
+func withArkAnimation(_ animation: Animation = ArkMotion.standard, _ change: () -> Void) {
+  withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : animation, change)
+}
+
+extension View {
+  func arkAnimation<T: Equatable>(_ animation: Animation, value: T) -> some View {
+    modifier(ArkTransition(animation: animation, value: value))
+  }
+}
+
+private struct ArkTransition<T: Equatable>: ViewModifier {
+  @Environment(\.accessibilityReduceMotion) var reduceMotion
+  let animation: Animation
+  let value: T
+
+  func body(content: Content) -> some View {
+    content.animation(reduceMotion ? nil : animation, value: value)
+  }
+}
+
 extension Color {
-    // 暗い青灰色を基調にし，面と背景の差を影で表現する
-    static let appDarkBackground = Color(red: 0.075, green: 0.09, blue: 0.11)
-    static let appDarkSurface    = Color(red: 0.095, green: 0.115, blue: 0.14)
-    static let appDarkElevated   = Color(red: 0.125, green: 0.15, blue: 0.18)
+  static let appDarkBackground = ArkTheme.canvas
+  static let appDarkSurface = ArkTheme.surface
+  static let appDarkElevated = ArkTheme.elevated
+  static let appGold = ArkTheme.accent
+  static let appIcon = ArkTheme.ink
+  static let appTextSecondary = ArkTheme.body
+  static let appTextTertiary = ArkTheme.muted
+  static let appOnAccent = ArkTheme.onAccent
+  static let appOnBlueAccent = ArkTheme.onAccent
+  static let appOnDestructive = ArkTheme.onAccent
+  static let appSeparator = ArkTheme.border
+  static let appHeart = ArkTheme.negative
+  static let appOnline = ArkTheme.online
+  static let appCaution = ArkTheme.caution
+  static let appSelection = ArkTheme.controlSelected
+  static let appControl = ArkTheme.control
+  static let appControlSelected = ArkTheme.controlSelected
+}
 
-    // 既存画面との互換性のため名称を維持し，macOS版に近いシアンへ統一する
-    static let appGold      = Color(red: 0.18, green: 0.72, blue: 0.78)
-    static let appGoldLight = Color(red: 0.40, green: 0.88, blue: 0.91)
-    static let appGoldDeep  = Color(red: 0.08, green: 0.45, blue: 0.52)
-
-    // テキスト階層
-    static let appTextSecondary = Color.white.opacity(0.65)
-    static let appTextTertiary  = Color.white.opacity(0.40)
+extension ShapeStyle where Self == Color {
+    /// `.foregroundStyle(.appHeart)` と書けるようにする（Color の拡張だけでは ShapeStyle の暗黙メンバにならない）。
+    static var appHeart: Color { Color.appHeart }
 }
 
 // MARK: - 定数（角丸・スペーシング）
-enum AppTheme {
-    static let radiusS: CGFloat = 10
-    static let radiusM: CGFloat = 16
-    static let radiusL: CGFloat = 22
-    static let lightShadow = Color(red: 0.18, green: 0.22, blue: 0.27)
-    static let darkShadow = Color.black.opacity(0.72)
+typealias AppTheme = ArkTheme
 
-    /// シアンのアクセントグラデーション（ボタン・バッジ用）
-    static let goldGradient = LinearGradient(
-        colors: [.appGoldLight, .appGold, .appGoldDeep],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+enum ArkTheme {
+  static let canvas = Color(uiColor: .systemGroupedBackground)
+  static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+  static let elevated = Color(uiColor: .tertiarySystemGroupedBackground)
+  static let control = Color(uiColor: .tertiarySystemFill)
+  static let controlSelected = Color(uiColor: .secondarySystemFill)
+  static let separator = Color(uiColor: .separator)
+  static let ink = Color(uiColor: .label)
+  static let body = Color(uiColor: .secondaryLabel)
+  static let muted = Color(uiColor: .secondaryLabel)
+  static let subtle = Color(uiColor: .tertiaryLabel)
+  static let online = Color(uiColor: .systemGreen)
+  static let caution = Color(uiColor: .systemOrange)
+  static let negative = Color(uiColor: .systemRed)
+  static let accent = Color.accentColor
+  static let onAccent = Color.white
+  static let border = separator.opacity(0.45)
+  static let radiusS: CGFloat = 8
+  static let radiusControl: CGFloat = 10
+  static let radiusSegmentOuter = radiusControl
+  static let radiusM: CGFloat = 12
+  static let radiusL: CGFloat = 16
+  static let radiusXL: CGFloat = 22
+  static let hitTarget: CGFloat = 44
+  static let minimumTapTargetSize = hitTarget
+  static let pressFeedbackDuration: TimeInterval = 0.16
 
-    /// カード縁取り用の繊細なストローク
+    /// カード縁取り用の細い線（明暗の差をつけず、一様に）
     static let cardStroke = LinearGradient(
-        colors: [.white.opacity(0.12), .black.opacity(0.28)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        colors: [.appSeparator, .appSeparator],
+        startPoint: .top,
+        endPoint: .bottom
     )
 
     /// サムネイル下部の文字用スクリム
@@ -64,31 +112,15 @@ enum AppTheme {
 }
 
 // MARK: - 画面共通の背景
-/// 青みのある暗い面に，アクセントの光を控えめに重ねる
+/// 中立の単色。光や色の重ねはしない。
 struct AppBackground: View {
     var body: some View {
-        ZStack {
-            Color.appDarkBackground
-
-            RadialGradient(
-                colors: [Color.appGold.opacity(0.11), .clear],
-                center: .topLeading,
-                startRadius: 0,
-                endRadius: 420
-            )
-
-            RadialGradient(
-                colors: [Color(red: 0.10, green: 0.28, blue: 0.34).opacity(0.20), .clear],
-                center: .bottomTrailing,
-                startRadius: 0,
-                endRadius: 520
-            )
-        }
-        .ignoresSafeArea()
+        Color.appDarkBackground
+            .ignoresSafeArea()
     }
 }
 
-// MARK: - ネオモーフィズムカード
+// MARK: - カード
 private struct GlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat
 
@@ -98,30 +130,36 @@ private struct GlassCardModifier: ViewModifier {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(AppTheme.cardStroke, lineWidth: 1)
+                    .strokeBorder(AppTheme.cardStroke, lineWidth: 0.5)
             )
-            .shadow(color: AppTheme.lightShadow.opacity(0.72), radius: 8, x: -6, y: -6)
-            .shadow(color: AppTheme.darkShadow, radius: 10, x: 7, y: 7)
+            // 影は付けず、面の明るさの差だけで下地から浮かせる（平らで静かな見た目にする）。
     }
 }
 
 extension View {
-    /// 明暗2方向の影で背景から押し出された面を表現する
+    /// 平らなカード面（下地より一段明るい単色＋細い縁線）
     func glassCard(cornerRadius: CGFloat = AppTheme.radiusL) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius))
+    }
+
+    /// 見た目を保ったまま，指で押せる領域を確保します．
+    func minimumTapTarget() -> some View {
+        frame(minWidth: AppTheme.minimumTapTargetSize, minHeight: AppTheme.minimumTapTargetSize)
+            .contentShape(Rectangle())
     }
 }
 
 // MARK: - 押下アニメーション
 /// カードやサムネイルを押した時に沈み込む ButtonStyle（ハプティクス付き）
 struct PressableCardStyle: ButtonStyle {
-    var scale: CGFloat = 0.96
+    var scale: CGFloat = 0.98
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1.0)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(.spring(response: 0.32, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: AppTheme.pressFeedbackDuration), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { _, pressed in
                 if pressed { Haptics.soft() }
             }
@@ -135,6 +173,136 @@ enum Haptics {
     static func medium() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
     static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+}
+
+// MARK: - ボタン
+/// 主要ボタン。アクセントの単色塗り。
+/// Mac 版の `ProminentActionButtonStyle` から、影とグラデーションを外した平らな版。
+/// 画面ごとに同じカプセル型のボタンを書き直さないよう、これに統一する。
+struct AppPrimaryButtonStyle: ButtonStyle {
+    var fullWidth = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isEnabled ? Color.appOnBlueAccent : Color.appTextTertiary)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: ArkTheme.hitTarget)
+            .background(Capsule().fill(isEnabled ? Color.appGold : Color.appDarkElevated))
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .arkAnimation(ArkMotion.quick, value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { Haptics.light() }
+            }
+    }
+}
+
+/// 二次ボタン。面の上に置く操作部品の地（`appControl`）に、濃淡だけの文字。色は付けない。
+struct AppSecondaryButtonStyle: ButtonStyle {
+    var fullWidth = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isEnabled ? Color.appIcon : Color.appTextTertiary)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: ArkTheme.hitTarget)
+            .background(Capsule().fill(configuration.isPressed ? Color.appControlSelected : Color.appControl))
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .arkAnimation(ArkMotion.quick, value: configuration.isPressed)
+    }
+}
+
+// MARK: - 状態・エラーの案内
+/// 案内の種類。色は「意味のある印」にだけ使い、面や文字は常に無彩色にする。
+enum NoticeTone {
+    case neutral, caution, negative
+
+    var iconColor: Color {
+        switch self {
+        case .neutral: return .appTextSecondary
+        case .caution: return .appCaution
+        case .negative: return .appHeart
+        }
+    }
+}
+
+/// 空・未接続・保護中などの状態を示す、平らなカード。
+/// 半透明素材（デスクトップ側の色で濁る）や色付きの塗りは使わず、細い線のアイコンと文字だけで示す。
+struct NoticeCard: View {
+    let icon: String
+    let title: String
+    var message: String? = nil
+    var tone: NoticeTone = .neutral
+    var actionTitle: String? = nil
+    var actionIcon: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(tone.iconColor)
+                .padding(.bottom, 4)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Color.appIcon)
+            if let message {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.appTextSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+            }
+            if let actionTitle, let action {
+                Button(action: action) {
+                    if let actionIcon {
+                        Label(actionTitle, systemImage: actionIcon)
+                    } else {
+                        Text(actionTitle)
+                    }
+                }
+                .buttonStyle(AppPrimaryButtonStyle())
+                .padding(.top, 8)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 28)
+        .glassCard()
+    }
+}
+
+/// 画面の途中に差し込む、1 行のエラー・注意の帯。赤い塗りではなく、平らなカードに小さな印だけを置く。
+struct NoticeBanner: View {
+    let message: String
+    var tone: NoticeTone = .caution
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: tone == .negative ? "exclamationmark.circle" : "exclamationmark.triangle")
+                .font(.body)
+                .foregroundStyle(tone.iconColor)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(Color.appIcon)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.appGold)
+            }
+        }
+        .padding(14)
+        .glassCard(cornerRadius: AppTheme.radiusM)
+    }
 }
 
 // MARK: - シマー（スケルトンローディング）
@@ -157,7 +325,7 @@ private struct ShimmerModifier: ViewModifier {
             )
             .clipped()
             .onAppear {
-                withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
+                withArkAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
                     phase = 1.4
                 }
             }
@@ -190,19 +358,15 @@ struct SectionHeaderView: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            // 色付きのタイルで囲まず、線の細い無彩色のアイコンだけを置く。
             Image(systemName: icon)
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(Color.appGoldLight)
-                .frame(width: 26, height: 26)
-                .background(Color.appDarkSurface)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .shadow(color: AppTheme.lightShadow.opacity(0.65), radius: 4, x: -3, y: -3)
-                .shadow(color: AppTheme.darkShadow, radius: 5, x: 4, y: 4)
+                .font(.subheadline.weight(.regular))
+                .foregroundStyle(Color.appTextSecondary)
+                .frame(width: 22)
 
             Text(title)
-                .font(.title3.weight(.bold))
-                .foregroundStyle(.white)
-                .tracking(0.5)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Color.appIcon)
 
             Spacer()
 
@@ -215,18 +379,28 @@ struct SectionHeaderView: View {
 }
 
 // MARK: - 件数バッジ
+/// 件数は補足情報なので、色を付けず、控えめな面に濃淡だけで示す。
+/// tint を渡すと、その塗りの上に白文字で出す（色分けしたいときだけ）。
 struct CountBadge: View {
     let count: Int
-    var tint: LinearGradient = AppTheme.goldGradient
+    var tint: LinearGradient? = nil
 
     var body: some View {
-        Text("\(count)")
-            .font(.caption2.weight(.bold).monospacedDigit())
-            .foregroundStyle(Color.appDarkBackground)
+        Text("\(count.formatted())")
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(tint == nil ? Color.appIcon : Color.appOnAccent)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(tint)
-            .clipShape(Capsule())
+            .background {
+                if let tint {
+                    Capsule().fill(tint)
+                } else {
+                    // 写真の上でも、濃い面の上でも読めるよう、暗い半透明の地にする。
+                    Capsule()
+                        .fill(Color.black.opacity(0.5))
+                        .overlay(Capsule().strokeBorder(Color.appSeparator, lineWidth: 0.5))
+                }
+            }
     }
 }
 
@@ -238,20 +412,20 @@ struct LiveIndicator: View {
         HStack(spacing: 6) {
             ZStack {
                 Circle()
-                    .fill(Color.green.opacity(0.4))
+                    .fill(Color.appOnline.opacity(0.4))
                     .frame(width: 14, height: 14)
                     .scaleEffect(pulse ? 1.6 : 0.8)
                     .opacity(pulse ? 0 : 0.8)
                 Circle()
-                    .fill(Color.green)
+                    .fill(Color.appOnline)
                     .frame(width: 7, height: 7)
             }
             Text("オンライン")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(Color.green.opacity(0.9))
+                .foregroundStyle(Color.appTextSecondary)
         }
         .onAppear {
-            withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) {
+            withArkAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) {
                 pulse = true
             }
         }
@@ -272,3 +446,6 @@ extension TimeInterval {
             : String(format: "%d:%02d", m, s)
     }
 }
+
+typealias ArkEmptyStateView = NoticeCard
+typealias ArkErrorBanner = NoticeBanner

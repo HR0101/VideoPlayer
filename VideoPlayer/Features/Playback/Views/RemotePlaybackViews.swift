@@ -25,32 +25,16 @@ struct DraggablePlayerView: View {
     @StateObject private var playerManager: PlayerViewModel
     @ObservedObject private var favorites = FavoritesManager.shared
     @State private var dragOffset: CGSize = .zero
-    @State private var isVideoSwipeTransitioning = false
     @State private var isChangingVideo = false
     @State private var showSameAlbumOnly: Bool = false
     @State private var selectedQuality: String = "original"
     
-    @State private var isControlsHidden = false
-    @State private var showFloatingControlsOverlay = false
     @State private var showTitlePopup: Bool = false
 
     @State private var isPreparingQuality: Bool = false
     @State private var prepareProgress: Double = 0
     @State private var prepareTask: Task<Void, Never>? = nil
 
-    @State private var showControls: Bool = true
-    @State private var hideControlsTask: Task<Void, Never>? = nil
-
-    // シークバー操作中の状態
-    @State private var isScrubbing: Bool = false
-    @State private var scrubTarget: Double = 0
-
-    // ダブルタップ ±10秒のフィードバック表示
-    private struct SeekFeedback: Equatable {
-        let forward: Bool
-        let id: UUID
-    }
-    @State private var seekFeedback: SeekFeedback? = nil
 
     @State private var isContinuous: Bool = true
     @State private var isShuffle: Bool = false
@@ -82,7 +66,7 @@ struct DraggablePlayerView: View {
         let startAt = [initialStartTime, syncedStartTime, storedStartTime]
             .compactMap { $0 }
             .first(where: { $0.isFinite }) ?? 0.0
-        self._playerManager = StateObject(wrappedValue: PlayerViewModel(videoURL: url, startAt: startAt))
+        self._playerManager = StateObject(wrappedValue: PlayerViewModel(videoURL: url, serverAddress: serverAddress, startAt: startAt))
     }
     
     var body: some View {
@@ -92,15 +76,14 @@ struct DraggablePlayerView: View {
                     miniPlayerBody(width: geo.size.width, height: geo.size.height)
                 } else {
                     if geo.size.width <= geo.size.height {
-                        portraitBody(width: geo.size.width, topInset: geo.safeAreaInsets.top)
+                        portraitBody(width: geo.size.width, height: geo.size.height)
                     } else {
-                        landscapeBody(width: geo.size.width)
+                        LandscapePlayer(manager: playerManager, close: closePlayer)
                     }
                     keyboardShortcutButtons
                 }
             }
         }
-        .ignoresSafeArea()
         .overlay {
             if showTitlePopup {
                 titlePopupOverlay
@@ -111,7 +94,6 @@ struct DraggablePlayerView: View {
                 .ignoresSafeArea()
         )
         .onAppear {
-            startHideTimer()
             playerManager.onEnded = { handlePlaybackEnded() }
             syncCurrentIndexWithPlayingVideo()
         }
@@ -142,91 +124,10 @@ struct DraggablePlayerView: View {
         .persistentSystemOverlays(.hidden)
     }
 
-    // MARK: - 横向き（全画面）レイアウト
-
-    private func landscapeBody(width: CGFloat) -> some View {
-        ZStack {
-            Color.black.opacity(1.0 - Double(max(abs(dragOffset.width), max(0, dragOffset.height)) / 500))
-            
-            HStack {
-                if currentIndex > 0 {
-                    Image(systemName: "backward.end.alt.fill")
-                        .font(.system(size: 40))
-                        .foregroundColor(.white.opacity(dragOffset.width > 50 ? min(1.0, Double(dragOffset.width - 50) / 100.0) : 0))
-                        .padding(.leading, 40)
-                }
-                Spacer()
-                if currentIndex < videos.count - 1 {
-                    Image(systemName: "forward.end.alt.fill")
-                        .font(.system(size: 40))
-                        .foregroundColor(.white.opacity(dragOffset.width < -50 ? min(1.0, Double(-dragOffset.width - 50) / 100.0) : 0))
-                        .padding(.trailing, 40)
-                }
-            }
-            
-            ZStack {
-                if dragOffset.width > 0, let previous = landscapePreviewVideo(offset: -1) {
-                    PlayerSwipePreviewPage(video: previous, serverAddress: serverAddress)
-                        .offset(x: dragOffset.width - width)
-                }
-                if dragOffset.width < 0, let next = landscapePreviewVideo(offset: 1) {
-                    PlayerSwipePreviewPage(video: next, serverAddress: serverAddress)
-                        .offset(x: dragOffset.width + width)
-                }
-
-                // 映像面（OS標準コントロールなし。カスタムコントロールを重ねる）
-                ZStack {
-                    PlayerLayerView(player: playerManager.player)
-                    if !playerManager.isReadyToPlay {
-                        ProgressView().tint(.white).scaleEffect(1.3)
-                    }
-                }
-                .scaleEffect(max(0.8, 1 - (max(abs(dragOffset.width), max(0, dragOffset.height)) / 800)))
-                .offset(x: dragOffset.width, y: dragOffset.height > 0 ? dragOffset.height : 0)
-                .opacity(1.0 - Double(max(0, dragOffset.height) / 300))
-            }
-            .clipped()
-
-            // タップゾーン（中央: 表示切替 / 両端: ダブルタップで±10秒）
-            tapZones
-
-            // ±10秒のフィードバック
-            seekFeedbackOverlay
-
-            if showControls {
-                controlsOverlay(compact: false)
-                    .opacity(1.0 - Double(max(abs(dragOffset.width), max(0, dragOffset.height)) / 100))
-                    .transition(.opacity)
-            }
-
-            if isPreparingQuality {
-                preparingOverlay
-            }
-
-        }
-        .edgesIgnoringSafeArea(.all)
-        .simultaneousGesture(
-            DragGesture()
-                .onChanged { value in
-                    guard !isScrubbing, !isVideoSwipeTransitioning else { return }
-                    dragOffset = value.translation
-                }
-                .onEnded { value in
-                    guard !isScrubbing, !isVideoSwipeTransitioning else { dragOffset = .zero; return }
-                    let predictedWidth = value.predictedEndTranslation.width
-                    let predictedHeight = value.predictedEndTranslation.height
-
-                    if predictedHeight > 120 && abs(predictedHeight) > abs(predictedWidth) {
-                        playerManager.shutdown()
-                        videoToPlay = nil
-                    }
-                    else if abs(predictedWidth) > 120 && abs(predictedWidth) > abs(predictedHeight) {
-                        completeLandscapeSwipe(forward: predictedWidth < 0, width: width)
-                    } else {
-                        withAnimation(.spring()) { dragOffset = .zero }
-                    }
-                }
-        )
+    private func closePlayer() {
+      playerManager.shutdown()
+      videoToPlay = nil
+      if isPresentedFromShorts { dismiss() }
     }
 
     /// 物理キーボード（iPad/Mac）用のショートカット。0サイズで常駐させる。
@@ -266,7 +167,7 @@ struct DraggablePlayerView: View {
                     isPreparingQuality = false
                     selectedQuality = "original"
                 }
-                .foregroundColor(accentGlowColor)
+                .foregroundColor(Color.appIcon)
                 .padding(.top, 4)
             }
             .padding(28)
@@ -280,26 +181,26 @@ struct DraggablePlayerView: View {
             Color.black.opacity(0.6)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    withAnimation { showTitlePopup = false }
+                    withArkAnimation { showTitlePopup = false }
                 }
             
             VStack(spacing: 20) {
                 Text("動画タイトル")
                     .font(.headline)
-                    .foregroundColor(.white)
+                    .foregroundColor(.primary)
                 
                 ScrollView {
                     if videos.indices.contains(currentIndex) {
                         Text(videos[currentIndex].filename.cleanVideoTitle)
                             .font(.body)
-                            .foregroundColor(.white)
+                            .foregroundColor(.primary)
                             .textSelection(.enabled)
                             .multilineTextAlignment(.leading)
                             .padding()
                     }
                 }
                 .frame(maxHeight: 150)
-                .background(Color.white.opacity(0.1))
+                .background(ArkTheme.control)
                 .cornerRadius(8)
                 
                 HStack(spacing: 20) {
@@ -307,26 +208,26 @@ struct DraggablePlayerView: View {
                         if videos.indices.contains(currentIndex) {
                             UIPasteboard.general.string = videos[currentIndex].filename.cleanVideoTitle
                         }
-                        withAnimation { showTitlePopup = false }
+                        withArkAnimation { showTitlePopup = false }
                     }) {
                         Text("タイトルをコピー")
                             .font(.subheadline.weight(.bold))
                             .padding(.horizontal, 20)
                             .padding(.vertical, 12)
                             .background(accentGlowColor)
-                            .foregroundColor(.black)
+                            .foregroundColor(.primary)
                             .cornerRadius(8)
                     }
                     
                     Button(action: {
-                        withAnimation { showTitlePopup = false }
+                        withArkAnimation { showTitlePopup = false }
                     }) {
                         Text("閉じる")
                             .font(.subheadline.weight(.bold))
                             .padding(.horizontal, 20)
                             .padding(.vertical, 12)
-                            .background(Color.white.opacity(0.2))
-                            .foregroundColor(.white)
+                            .background(ArkTheme.controlSelected)
+                            .foregroundColor(.primary)
                             .cornerRadius(8)
                     }
                 }
@@ -339,86 +240,16 @@ struct DraggablePlayerView: View {
         .zIndex(1000)
     }
 
-    // MARK: - 縦向き（YouTube風）レイアウト：上部で再生・下部で他の動画を探す
-
-    private func portraitBody(width: CGFloat, topInset: CGFloat) -> some View {
-        let videoHeight = width * 9.0 / 16.0
-        // GeometryReader が ignoresSafeArea() されているため topInset は 0 になる。
-        // UIApplication から実際のセーフエリアを取得し、ダイナミックアイランドとの重なりを避ける。
-        let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-        let window = windowScene?.windows.first { $0.isKeyWindow } ?? windowScene?.windows.first
-        let actualTopInset = window?.safeAreaInsets.top ?? 47
-        let safeTop = actualTopInset > 0 ? actualTopInset : 47
-        
-        return VStack(spacing: 0) {
-            // ダイナミックアイランド裏の黒帯
-            Color.black
-                .frame(height: safeTop)
-
-            // 上部: 動画（16:9 固定）
-            ZStack {
-                Color.black
-                PlayerLayerView(player: playerManager.player)
-                if !playerManager.isReadyToPlay {
-                    ProgressView().tint(.white).scaleEffect(1.2)
-                }
-                tapZones
-                seekFeedbackOverlay
-                if showControls {
-                    centerControls
-                        .transition(.opacity)
-                }
-                if isPreparingQuality {
-                    preparingOverlay
-                }
-            }
-            .frame(width: width, height: videoHeight)
-            .clipped()
-            .contentShape(Rectangle())
-            .offset(y: dragOffset.height > 0 ? dragOffset.height : 0)
-            .zIndex(1)
-            .simultaneousGesture(
-                DragGesture()
-                    .onChanged { value in
-                        guard !isScrubbing else { return }
-                        dragOffset = value.translation
-                    }
-                    .onEnded { _ in
-                        guard !isScrubbing else { dragOffset = .zero; return }
-                        let w = dragOffset.width
-                        let h = dragOffset.height
-                        if h > 90 && abs(h) > abs(w) {
-                            if isPresentedFromShorts {
-                                playerManager.shutdown()
-                                videoToPlay = nil
-                                dismiss()
-                            } else {
-                                withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                                    isMinimized = true
-                                    dragOffset = .zero
-                                }
-                            }
-                        } else if abs(w) > 90 && abs(w) > abs(h) {
-                            changeVideo(offset: w < 0 ? 1 : -1)
-                            withAnimation(.spring()) { dragOffset = .zero }
-                        } else {
-                            withAnimation(.spring()) { dragOffset = .zero }
-                        }
-                    }
-            )
-
-            Group {
-                // 下部: コントロールパネルおよび他の動画リスト（一緒にスクロールする）
-                upNextList(availableWidth: width)
-            }
-            .offset(y: isPresentedFromShorts ? (dragOffset.height > 0 ? dragOffset.height : 0) : (dragOffset.height > 0 ? dragOffset.height * 1.5 : 0))
-            .opacity(max(0, 1.0 - Double(max(0, dragOffset.height)) / 150.0))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(
-            (isPresentedFromShorts ? Color.clear : Color.appDarkBackground.opacity(max(0, 1.0 - Double(max(0, dragOffset.height)) / 300.0)))
-                .ignoresSafeArea()
-        )
+    private func portraitBody(width: CGFloat, height: CGFloat) -> some View {
+      let panelHeight: CGFloat = 157
+      let videoHeight = min(width * 9 / 16, height * 0.55)
+      return VStack(spacing: 0) {
+        VideoStage(manager: playerManager, source: .remote(serverAddress, videos[currentIndex].id), close: closePlayer)
+          .frame(height: videoHeight + panelHeight)
+          .overlay { if isPreparingQuality { preparingOverlay } }
+        upNextList(availableWidth: width)
+      }
+      .background(ArkTheme.canvas)
     }
 
     // MARK: - Mini Player
@@ -456,7 +287,7 @@ struct DraggablePlayerView: View {
         // Position at bottom-right, keeping safe area in mind
         .position(x: width - miniWidth/2 - 16, y: height - miniHeight/2 - 100)
         .onTapGesture {
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+            withArkAnimation(ArkMotion.snappy) {
                 isMinimized = false
             }
         }
@@ -465,7 +296,7 @@ struct DraggablePlayerView: View {
                 .onEnded { value in
                     if value.translation.width > 50 || value.translation.height > 50 || value.translation.width < -50 {
                         playerManager.shutdown()
-                        withAnimation { videoToPlay = nil }
+                        withArkAnimation { videoToPlay = nil }
                     }
                 }
         )
@@ -492,24 +323,7 @@ struct DraggablePlayerView: View {
                         .background(Color.appDarkSurface)
                         .id("topBar")
 
-                    // ピン留めされる完全固定部分
-                    Section(header:
-                        VStack(spacing: 0) {
-                            if videos[currentIndex].duration > 0 {
-                                videoSegmentsBar(width: availableWidth)
-                            }
-                            EfficientSeekBarRow(
-                                playerManager: playerManager,
-                                startHideTimer: { self.startHideTimer() },
-                                cancelHideTimer: { self.hideControlsTask?.cancel() },
-                                isScrubbing: $isScrubbing
-                            )
-                                .padding(.horizontal, 14)
-                                .padding(.bottom, 12)
-                                .padding(.top, 8)
-                        }
-                        .background(Color.appDarkSurface)
-                    ) {
+                    Section {
                         // リストと一緒にスクロールする下部コントロール（シャッフル等）
                         playbackTogglesRow(compact: true)
                             .frame(maxWidth: .infinity)
@@ -521,11 +335,11 @@ struct DraggablePlayerView: View {
                         HStack {
                             Text("再生中・他の動画")
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.55))
+                                .foregroundStyle(Color.secondary)
                             Spacer()
                             Text("\(displayVideos.count)本")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.4))
+                                .foregroundStyle(Color.secondary)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -574,7 +388,7 @@ struct DraggablePlayerView: View {
             }
             .scrollIndicators(.hidden)
             .onChange(of: currentIndex) { _, _ in
-                withAnimation(.easeInOut) { proxy.scrollTo("topBar", anchor: .top) }
+                withArkAnimation(ArkMotion.standard) { proxy.scrollTo("topBar", anchor: .top) }
             }
             .onAppear {
                 proxy.scrollTo("topBar", anchor: .top)
@@ -602,7 +416,7 @@ struct DraggablePlayerView: View {
                             image.resizable().scaledToFill()
                         )
                     case .failure:
-                        ZStack { Color.appDarkSurface; Image(systemName: "film").foregroundStyle(.white.opacity(0.25)) }
+                        ZStack { Color.appDarkSurface; Image(systemName: "film").foregroundStyle(Color.secondary) }
                     default:
                         Color.appDarkSurface
                     }
@@ -631,7 +445,7 @@ struct DraggablePlayerView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(video.filename.cleanVideoTitle)
                     .font(.caption.weight(isCurrent ? .bold : .medium))
-                    .foregroundStyle(isCurrent ? Color.appGold : .white)
+                    .foregroundStyle(ArkTheme.ink)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
@@ -642,17 +456,17 @@ struct DraggablePlayerView: View {
                             Text("再生中")
                         }
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(Color.appGold)
+                        .foregroundStyle(Color.appIcon)
                     }
                     if favorites.isFavorite(video.id) {
-                        Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(.pink)
+                        Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(.appHeart)
                     }
                 }
             }
             .padding(.horizontal, 4)
         }
         .padding(6)
-        .background(isCurrent ? Color.white.opacity(0.06) : Color.clear)
+        .background(isCurrent ? ArkTheme.controlSelected : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
     }
@@ -667,7 +481,7 @@ struct DraggablePlayerView: View {
                     case .success(let image):
                         image.resizable().aspectRatio(contentMode: .fill)
                     case .failure:
-                        ZStack { Color.appDarkSurface; Image(systemName: "film").foregroundStyle(.white.opacity(0.25)) }
+                        ZStack { Color.appDarkSurface; Image(systemName: "film").foregroundStyle(Color.secondary) }
                     default:
                         Color.appDarkSurface
                     }
@@ -696,7 +510,7 @@ struct DraggablePlayerView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(video.filename.cleanVideoTitle)
                     .font(.subheadline.weight(isCurrent ? .bold : .medium))
-                    .foregroundStyle(isCurrent ? Color.appGold : .white)
+                    .foregroundStyle(ArkTheme.ink)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
@@ -706,9 +520,9 @@ struct DraggablePlayerView: View {
                         Text("再生中")
                     }
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(Color.appGold)
+                    .foregroundStyle(Color.appIcon)
                 } else if favorites.isFavorite(video.id) {
-                    Image(systemName: "heart.fill").font(.caption2).foregroundStyle(.pink)
+                    Image(systemName: "heart.fill").font(.caption2).foregroundStyle(.appHeart)
                 }
             }
             .padding(.top, 2)
@@ -717,69 +531,15 @@ struct DraggablePlayerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(isCurrent ? Color.white.opacity(0.06) : Color.clear)
+        .background(isCurrent ? ArkTheme.controlSelected : Color.clear)
         .contentShape(Rectangle())
     }
     
     // MARK: - Video Segments Bar
     @ViewBuilder
-    private func videoSegmentsBar(width: CGFloat) -> some View {
-        let video = videos[currentIndex]
-        let duration = video.duration
-        let segmentDuration = duration / 10.0
-        
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(0..<10, id: \.self) { i in
-                    let targetTime = segmentDuration * Double(i)
-                    let url = ServerAuth.mediaURL(address: serverAddress, path: "/thumbnail/\(video.id)", query: [URLQueryItem(name: "time", value: String(Int(targetTime)))])
-                    
-                    Button(action: {
-                        Haptics.light()
-                        playerManager.seek(toSeconds: targetTime)
-                    }) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .empty:
-                                Rectangle().fill(Color.white.opacity(0.1))
-                            case .success(let image):
-                                image.resizable().aspectRatio(contentMode: .fill)
-                            case .failure:
-                                Rectangle().fill(Color.white.opacity(0.1))
-                                    .overlay(Image(systemName: "film").foregroundColor(.white.opacity(0.3)))
-                            @unknown default:
-                                EmptyView()
-                            }
-                        }
-                        .frame(width: (width - 32) / 3.2, height: ((width - 32) / 3.2) * 9 / 16)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-                        )
-                        .overlay(alignment: .bottomTrailing) {
-                            Text(targetTime.mediaDurationText)
-                                .font(.caption2.bold().monospacedDigit())
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 2)
-                                .background(Color.black.opacity(0.7))
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                                .padding(4)
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-        }
-        .background(Color.black.opacity(0.3))
-    }
-
     private func selectFromList(_ index: Int) {
         guard index != currentIndex else {
-            toggleControlsVisibility()
+            togglePlayPause()
             return
         }
         goTo(index: index)
@@ -787,35 +547,17 @@ struct DraggablePlayerView: View {
 
     // MARK: - カスタムコントロール UI
 
-    private func controlsOverlay(compact: Bool) -> some View {
-        VStack(spacing: 0) {
-            topBar(compact: compact, isOverlay: true)
-            Spacer()
-            bottomControls(compact: compact, isOverlay: true)
-        }
-        .overlay(centerControls)
-    }
-
     /// 上部バー: 閉じる / タイトル / 画質 / お気に入り
     private func topBar(compact: Bool, isOverlay: Bool = true) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            Button(action: { playerManager.shutdown(); videoToPlay = nil }) {
-                Image(systemName: "xmark")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.12))
-                    .clipShape(Circle())
-            }
-
+        HStack(alignment: .center, spacing: 8) {
             Text(videos[currentIndex].filename.cleanVideoTitle)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
-                .shadow(radius: 2)
+
                 .textSelection(.enabled)
                 .onTapGesture {
-                    withAnimation { showTitlePopup = true }
+                    withArkAnimation { showTitlePopup = true }
                 }
 
             Spacer(minLength: 8)
@@ -828,22 +570,24 @@ struct DraggablePlayerView: View {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                     Text(qualityLabel(selectedQuality)).font(.caption.weight(.bold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
-                .background(.white.opacity(0.12))
+                .background(ArkTheme.control)
                 .clipShape(Capsule())
+                .minimumTapTarget()
             }
 
             Button(action: toggleFavorite) {
                 let fav = favorites.isFavorite(videos[currentIndex].id)
                 Image(systemName: fav ? "heart.fill" : "heart")
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(fav ? .pink : .white)
+                    .foregroundStyle(fav ? .appHeart : .primary)
                     .symbolEffect(.bounce, value: fav)
                     .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.12))
+                    .background(ArkTheme.control)
                     .clipShape(Circle())
+                    .minimumTapTarget()
             }
         }
         .padding(.horizontal, compact ? 12 : 16)
@@ -856,133 +600,13 @@ struct DraggablePlayerView: View {
         }
     }
 
-    /// 中央の再生コントロール
-    private var centerControls: some View {
-        HStack(spacing: 30) {
-            Button(action: { changeVideo(offset: -1) }) {
-                Image(systemName: "backward.end.fill")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white.opacity(currentIndex > 0 || isShuffle || repeatMode == .all ? 0.9 : 0.3))
-                    .frame(width: 44, height: 44)
-            }
-
-            Button(action: { Haptics.soft(); quickSeek(forward: false); startHideTimer() }) {
-                Image(systemName: "gobackward.10")
-                    .font(.title2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 48, height: 48)
-            }
-
-            Button(action: togglePlayPause) {
-                Image(systemName: playerManager.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(.white)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 74, height: 74)
-                    .background(.white.opacity(0.14))
-                    .background(.ultraThinMaterial.opacity(0.6))
-                    .clipShape(Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.3), radius: 10, x: 0, y: 4)
-            }
-
-            Button(action: { Haptics.soft(); quickSeek(forward: true); startHideTimer() }) {
-                Image(systemName: "goforward.10")
-                    .font(.title2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 48, height: 48)
-            }
-
-            Button(action: { changeVideo(offset: 1) }) {
-                Image(systemName: "forward.end.fill")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white.opacity(currentIndex < videos.count - 1 || isShuffle || repeatMode == .all ? 0.9 : 0.3))
-                    .frame(width: 44, height: 44)
-            }
-        }
-    }
-
-struct EfficientSeekBarRow: View {
-    @ObservedObject var playerManager: PlayerViewModel
-    let startHideTimer: () -> Void
-    let cancelHideTimer: () -> Void
-    @Binding var isScrubbing: Bool
-    
-    @State private var localProgress: Double = 0
-    
-    var body: some View {
-        HStack(spacing: 10) {
-            let duration = max(playerManager.duration, 0.01)
-            let currentSec = isScrubbing ? localProgress * duration : playerManager.currentTime
-            
-            Text(currentSec.mediaDurationText)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .frame(minWidth: 40, alignment: .leading)
-
-            GeometryReader { geo in
-                let progress = isScrubbing ? localProgress : min(max(playerManager.currentTime / duration, 0), 1)
-                let barHeight: CGFloat = isScrubbing ? 9 : 5
-                let knobSize: CGFloat = isScrubbing ? 19 : 13
-                
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.25))
-                        .frame(height: barHeight)
-
-                    Capsule()
-                        .fill(AppTheme.goldGradient)
-                        .frame(width: max(geo.size.width * progress, barHeight), height: barHeight)
-                        .shadow(color: Color.appGold.opacity(0.5), radius: isScrubbing ? 6 : 3)
-
-                    Circle()
-                        .fill(.white)
-                        .frame(width: knobSize, height: knobSize)
-                        .shadow(color: .black.opacity(0.4), radius: 3, x: 0, y: 1)
-                        .offset(x: geo.size.width * progress - knobSize / 2)
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if !isScrubbing {
-                                isScrubbing = true
-                                cancelHideTimer()
-                            }
-                            let ratio = min(max(0, value.location.x / geo.size.width), 1)
-                            localProgress = ratio
-                            playerManager.fastSeek(toSeconds: ratio * duration)
-                        }
-                        .onEnded { value in
-                            let ratio = min(max(0, value.location.x / geo.size.width), 1)
-                            playerManager.seek(toSeconds: ratio * duration)
-                            Haptics.soft()
-                            startHideTimer()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                isScrubbing = false
-                            }
-                        }
-                )
-            }
-            .frame(height: 30)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isScrubbing)
-
-            Text(playerManager.duration.mediaDurationText)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(minWidth: 40, alignment: .trailing)
-        }
-    }
-}
-
     private func playbackTogglesRow(compact: Bool) -> some View {
         HStack(spacing: compact ? 18 : 26) {
-            controlToggle(icon: "shuffle", active: isShuffle) { isShuffle.toggle(); startHideTimer() }
-            controlToggle(icon: repeatMode == .one ? "repeat.1" : "repeat", active: repeatMode != .off) { cycleRepeatMode(); startHideTimer() }
-            controlToggle(icon: "infinity", active: isContinuous) { isContinuous.toggle(); startHideTimer() }
+            controlToggle(icon: "shuffle", active: isShuffle) { isShuffle.toggle() }
+            controlToggle(icon: repeatMode == .one ? "repeat.1" : "repeat", active: repeatMode != .off) { cycleRepeatMode() }
+            controlToggle(icon: "infinity", active: isContinuous) { isContinuous.toggle() }
             Menu {
-                Button(isSlideshow ? "スライドショーを停止" : "スライドショーを開始") { toggleSlideshow(); startHideTimer() }
+                Button(isSlideshow ? "スライドショーを停止" : "スライドショーを開始") { toggleSlideshow() }
                 Picker("1本あたりの秒数", selection: $slideshowClipDuration) {
                     Text("5秒").tag(5.0)
                     Text("10秒").tag(10.0)
@@ -993,78 +617,12 @@ struct EfficientSeekBarRow: View {
             } label: {
                 Image(systemName: "play.square.stack")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSlideshow ? Color.appDarkBackground : .white.opacity(0.75))
+                    .foregroundStyle(isSlideshow ? Color.appOnAccent : ArkTheme.ink)
                     .frame(width: 40, height: 40)
-                    .background(isSlideshow ? AnyShapeStyle(AppTheme.goldGradient) : AnyShapeStyle(.white.opacity(0.12)))
+                    .background(isSlideshow ? AnyShapeStyle(ArkTheme.accent) : AnyShapeStyle(ArkTheme.control))
                     .clipShape(Circle())
-                    .shadow(color: isSlideshow ? Color.appGold.opacity(0.4) : .clear, radius: 6)
+                    .minimumTapTarget()
             }
-        }
-    }
-
-    /// 下部: シークバー + 再生モードトグル
-    private func bottomControls(compact: Bool, isOverlay: Bool = true) -> some View {
-        VStack(spacing: 12) {
-            EfficientSeekBarRow(
-                playerManager: playerManager,
-                startHideTimer: { self.startHideTimer() },
-                cancelHideTimer: { self.hideControlsTask?.cancel() },
-                isScrubbing: $isScrubbing
-            )
-            playbackTogglesRow(compact: compact)
-        }
-        .padding(.horizontal, compact ? 14 : 20)
-        .padding(.top, compact ? (isOverlay ? 16 : 8) : 50)
-        .padding(.bottom, compact ? (isOverlay ? 12 : 16) : 46)
-        .background {
-            if isOverlay {
-                LinearGradient(colors: [.clear, .black.opacity(0.45), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-
-    /// タップゾーン: 中央シングルタップで表示切替、左右ダブルタップで±10秒
-    private var tapZones: some View {
-        HStack(spacing: 0) {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) { doubleTapSeek(forward: false) }
-                .onTapGesture { toggleControlsVisibility() }
-
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { toggleControlsVisibility() }
-
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) { doubleTapSeek(forward: true) }
-                .onTapGesture { toggleControlsVisibility() }
-        }
-    }
-
-    /// ±10秒シーク時のフィードバック表示
-    @ViewBuilder
-    private var seekFeedbackOverlay: some View {
-        if let fb = seekFeedback {
-            HStack {
-                if fb.forward { Spacer() }
-                VStack(spacing: 5) {
-                    Image(systemName: fb.forward ? "goforward.10" : "gobackward.10")
-                        .font(.system(size: 34, weight: .semibold))
-                    Text(fb.forward ? "+10秒" : "−10秒")
-                        .font(.caption2.weight(.bold))
-                }
-                .foregroundStyle(.white)
-                .frame(width: 96, height: 96)
-                .background(.black.opacity(0.35))
-                .clipShape(Circle())
-                .padding(.horizontal, 44)
-                if !fb.forward { Spacer() }
-            }
-            .allowsHitTesting(false)
-            .transition(.opacity.combined(with: .scale(scale: 0.75)))
-            .id(fb.id)
         }
     }
 
@@ -1072,42 +630,15 @@ struct EfficientSeekBarRow: View {
         Button(action: { Haptics.soft(); action() }) {
             Image(systemName: icon)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(active ? Color.appDarkBackground : .white.opacity(0.75))
+                .foregroundStyle(active ? Color.appOnAccent : ArkTheme.ink)
                 .frame(width: 40, height: 40)
-                .background(active ? AnyShapeStyle(AppTheme.goldGradient) : AnyShapeStyle(.white.opacity(0.12)))
+                .background(active ? AnyShapeStyle(ArkTheme.accent) : AnyShapeStyle(ArkTheme.control))
                 .clipShape(Circle())
-                .shadow(color: active ? Color.appGold.opacity(0.4) : .clear, radius: 6)
+                .minimumTapTarget()
         }
     }
 
     // MARK: - コントロール操作ヘルパー
-
-    private func toggleControlsVisibility() {
-        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
-        if showControls { startHideTimer() } else { hideControlsTask?.cancel() }
-    }
-
-    /// ±10秒シーク（コントロール表示状態は変えない）
-    private func quickSeek(forward: Bool) {
-        let delta = CMTime(seconds: forward ? 10 : -10, preferredTimescale: 600)
-        let newTime = CMTimeAdd(playerManager.player.currentTime(), delta)
-        playerManager.player.seek(to: newTime, toleranceBefore: .zero, toleranceAfter: .zero)
-    }
-
-    private func doubleTapSeek(forward: Bool) {
-        Haptics.light()
-        quickSeek(forward: forward)
-        let fb = SeekFeedback(forward: forward, id: UUID())
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { seekFeedback = fb }
-        Task {
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            await MainActor.run {
-                if seekFeedback?.id == fb.id {
-                    withAnimation(.easeOut(duration: 0.25)) { seekFeedback = nil }
-                }
-            }
-        }
-    }
 
     private func togglePlayPause() {
         if playerManager.isPlaying {
@@ -1115,8 +646,6 @@ struct EfficientSeekBarRow: View {
         } else {
             playerManager.player.play()
         }
-        showControls = true
-        startHideTimer()
     }
     
     private func seek(forward: Bool) {
@@ -1124,22 +653,16 @@ struct EfficientSeekBarRow: View {
         let delta = CMTime(seconds: forward ? 10 : -10, preferredTimescale: 600)
         let newTime = CMTimeAdd(currentTime, delta)
         playerManager.player.seek(to: newTime)
-        showControls = true
-        startHideTimer()
     }
     
     private func adjustVolume(up: Bool) {
         let currentVolume = playerManager.player.volume
         let newVolume = max(0.0, min(1.0, Double(currentVolume) + (up ? 0.1 : -0.1)))
         playerManager.player.volume = Float(newVolume)
-        showControls = true
-        startHideTimer()
     }
     
     private func toggleMute() {
         playerManager.player.isMuted.toggle()
-        showControls = true
-        startHideTimer()
     }
     
     private func toggleFullScreen() {
@@ -1150,7 +673,7 @@ struct EfficientSeekBarRow: View {
         #endif
     }
     
-    private func qualityLabel(_ q: String) -> String { switch q { case "1080p": return "1080p"; case "540p": return "540p"; default: return "Original" } }
+    private func qualityLabel(_ q: String) -> String { switch q { case "1080p": return "1080p"; case "540p": return "540p"; default: return "標準" } }
     
     private func changeQuality(_ q: String) {
         selectedQuality = q
@@ -1162,13 +685,12 @@ struct EfficientSeekBarRow: View {
             if let newURL = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(currentVideo.id)") {
                 playerManager.changeQuality(to: newURL)
             }
-            startHideTimer()
             return
         }
 
         prepareTask?.cancel()
         prepareProgress = 0
-        withAnimation { isPreparingQuality = true }
+        withArkAnimation { isPreparingQuality = true }
         prepareTask = Task { await prepareAndSwitch(video: currentVideo, quality: q) }
     }
 
@@ -1179,7 +701,7 @@ struct EfficientSeekBarRow: View {
             path: "/video/\(video.id)/prepare",
             query: [URLQueryItem(name: "q", value: quality)]
         ) else {
-            withAnimation { isPreparingQuality = false }
+            withArkAnimation { isPreparingQuality = false }
             return
         }
         let req = ServerAuth.request(prepareURL, address: serverAddress)
@@ -1197,19 +719,18 @@ struct EfficientSeekBarRow: View {
                            let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)", query: [URLQueryItem(name: "q", value: quality)]) {
                             playerManager.changeQuality(to: url)
                         }
-                        withAnimation { isPreparingQuality = false }
-                        startHideTimer()
+                        withArkAnimation { isPreparingQuality = false }
                         return
                     }
                 }
             } catch {
-                withAnimation { isPreparingQuality = false }
+                withArkAnimation { isPreparingQuality = false }
                 selectedQuality = "original"
                 return
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        withAnimation { isPreparingQuality = false }
+        withArkAnimation { isPreparingQuality = false }
         selectedQuality = "original"
     }
 
@@ -1235,45 +756,6 @@ struct EfficientSeekBarRow: View {
     
     private func changeVideo(offset: Int) {
         advance(forward: offset > 0, auto: false)
-    }
-
-    private func landscapePreviewVideo(offset: Int) -> RemoteVideoInfo? {
-        guard videos.count > 1, !isShuffle else { return nil }
-        let target = currentIndex + offset
-        if videos.indices.contains(target) {
-            return videos[target]
-        }
-        if repeatMode == .all {
-            return offset > 0 ? videos.first : videos.last
-        }
-        return nil
-    }
-
-    private func completeLandscapeSwipe(forward: Bool, width: CGFloat) {
-        guard landscapePreviewVideo(offset: forward ? 1 : -1) != nil else {
-            resetLandscapeDrag()
-            return
-        }
-        isVideoSwipeTransitioning = true
-        let targetX = forward ? -width : width
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.9)) {
-            dragOffset = CGSize(width: targetX, height: 0)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-            changeVideo(offset: forward ? 1 : -1)
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                dragOffset = .zero
-            }
-            isVideoSwipeTransitioning = false
-        }
-    }
-
-    private func resetLandscapeDrag() {
-        withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.86)) {
-            dragOffset = .zero
-        }
     }
 
     private func advance(forward: Bool, auto: Bool) {
@@ -1336,8 +818,6 @@ struct EfficientSeekBarRow: View {
             : PlaybackSyncService.shared.resumeTime(videoID: newVideo.id) ?? 0
         playerManager.changeVideo(to: newURL, startAt: startAt)
 
-        showControls = true
-        startHideTimer()
     }
 
     private func randomStart(for video: RemoteVideoInfo) -> Double {
@@ -1395,8 +875,6 @@ struct EfficientSeekBarRow: View {
         favorites.toggle(videos[currentIndex].id)
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
-        showControls = true
-        startHideTimer()
     }
 
     private func saveCurrentProgress() {
@@ -1410,57 +888,5 @@ struct EfficientSeekBarRow: View {
             time: playerManager.currentTime,
             force: true
         )
-    }
-    
-    private func startHideTimer() {
-        hideControlsTask?.cancel()
-        hideControlsTask = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation { showControls = false }
-            }
-        }
-    }
-}
-
-struct PlayerSwipePreviewPage: View {
-    let video: RemoteVideoInfo
-    let serverAddress: String
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            AsyncImage(url: ServerAuth.mediaURL(address: serverAddress, path: "/thumbnail/\(video.id)", query: [URLQueryItem(name: "original", value: "true")])) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                case .failure:
-                    Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 54, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.35))
-                default:
-                    ProgressView()
-                        .tint(.white)
-                        .scaleEffect(1.2)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack {
-                Spacer()
-                Text(video.filename.cleanVideoTitle)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .shadow(radius: 3)
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 36)
-            }
-        }
-        .ignoresSafeArea()
     }
 }

@@ -43,9 +43,9 @@ final class SynchronizedRemotePlayerGroup {
     private var syncStartTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
-    init(urls: [URL]) {
+    init(urls: [URL], serverAddress: String) {
         self.players = urls.map { url in
-            let player = AVPlayer(url: url)
+            let player = ServerAuth.mediaPlayer(url: url, address: serverAddress)
             player.automaticallyWaitsToMinimizeStalling = false
             player.sourceClock = CMClockGetHostTimeClock()
             return player

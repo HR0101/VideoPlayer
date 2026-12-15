@@ -13,35 +13,8 @@ private struct VideoThumbnailPreferenceKey: PreferenceKey {
 private struct PlayerView: View {
     let url: URL
     @Binding var videoToPlay: IdentifiableURL?
-    @State private var dragOffset: CGSize = .zero
-
     var body: some View {
-        ZStack {
-            Color.black.opacity(1.0 - Double(abs(dragOffset.height) / 500))
-                .edgesIgnoringSafeArea(.all)
-            
-            VStack {
-                CustomVideoPlayerContainer(videoURL: url)
-                    .scaleEffect(max(0.8, 1 - (abs(dragOffset.height) / 800)))
-            }
-            .offset(y: dragOffset.height)
-            .opacity(1.0 - Double(abs(dragOffset.height) / 300))
-        }
-        .edgesIgnoringSafeArea(.all)
-        .simultaneousGesture(
-            DragGesture()
-                .onChanged { value in dragOffset = value.translation }
-                .onEnded { value in
-                    if abs(dragOffset.height) > 100 {
-                        videoToPlay = nil
-                    } else {
-                        withAnimation(.spring()) {
-                            dragOffset = .zero
-                        }
-                    }
-                }
-        )
-        .transition(.move(edge: .bottom))
+      CustomVideoPlayerContainer(videoURL: url)
         .persistentSystemOverlays(.hidden)
     }
 }
@@ -57,15 +30,15 @@ private struct CustomTrashAlertView: View {
                 .onTapGesture { isPresented = false }
 
             VStack(spacing: 8) {
-                Image(systemName: "trash.fill")
+                Image(systemName: "trash")
                     .font(.title2)
-                    .foregroundStyle(.red.opacity(0.9))
+                    .foregroundStyle(Color.appHeart)
                     .padding(.top, 22)
                     .padding(.bottom, 4)
 
                 Text("ごみ箱を空にしますか？")
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
 
                 Text("この操作は取り消せません。")
                     .font(.subheadline)
@@ -85,7 +58,7 @@ private struct CustomTrashAlertView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
                     }
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color.appHeart)
 
                     Color.white.opacity(0.15).frame(width: 0.5, height: 46)
 
@@ -96,15 +69,13 @@ private struct CustomTrashAlertView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                 }
             }
             .frame(width: 290)
-            .background(.ultraThinMaterial)
-            .environment(\.colorScheme, .dark)
+            .background(Color.appDarkElevated)
             .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusM, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusM, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 1))
-            .shadow(color: .black.opacity(0.5), radius: 24, x: 0, y: 12)
+            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusM, style: .continuous).strokeBorder(AppTheme.cardStroke, lineWidth: 0.5))
         }
     }
 }
@@ -121,6 +92,8 @@ struct VideoGridView: View {
     @EnvironmentObject var appSettings: AppSettings
 
     @State private var videoMetadatas: [VideoMetadata] = []
+    @State private var showStorage = false
+    @State private var storageText = "計算中…"
     @State private var hasLoaded = false
     @State private var videoToPlay: IdentifiableURL?
 
@@ -223,12 +196,34 @@ struct VideoGridView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showStorage) {
+              NavigationStack {
+                Form {
+                  LabeledContent("動画数", value: "\(videoMetadatas.count)本")
+                  LabeledContent("使用容量", value: storageText)
+                  Text("不要な動画は選択して削除し，端末のアルバムでごみ箱を空にすると容量を確保できます．")
+                    .foregroundStyle(.secondary)
+                }
+                .navigationTitle("ストレージ使用状況")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("完了") { showStorage = false } }
+                .task {
+                  let urls = videoMetadatas.map(\.url)
+                  do {
+                    let size = try await Task.detached(priority: .utility) {
+                      try urls.reduce(Int64.zero) { sum, url in
+                        let values = try url.resourceValues(forKeys: [.fileSizeKey])
+                        return sum + Int64(values.fileSize ?? 0)
+                      }
+                    }.value
+                    storageText = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+                  } catch { storageText = "取得できません" }
+                }
+              }.presentationDetents([.medium, .large])
+            }
             .navigationTitle(isSelectionMode ? "\(selectedVideos.count)件を選択中" : albumName)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(albumName == "オフライン" ? .large : .inline)
             .searchable(text: $searchText, prompt: "ビデオを検索")
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(primaryDarkColor, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 toolbarContent()
             }
@@ -243,7 +238,7 @@ struct VideoGridView: View {
             .fullScreenCover(item: $videoToPlay) { identifiableUrl in
                 PlayerView(url: identifiableUrl.url, videoToPlay: $videoToPlay)
             }
-            .onAppear(perform: loadVideos)
+            .onAppear { videoManager.loadAlbums(); loadVideos() }
             .blur(radius: showEmptyTrashAlert ? 5 : 0)
             .disabled(showEmptyTrashAlert)
             .scrollDisabled(dragSelectionMode == .selecting || dragSelectionMode == .deselecting)
@@ -268,8 +263,8 @@ struct VideoGridView: View {
                 CustomTrashAlertView(isPresented: $showEmptyTrashAlert, onConfirm: emptyTrash)
             }
         }
-        .animation(.easeInOut, value: showEmptyTrashAlert)
-        .animation(.default, value: isSelectionMode)
+        .arkAnimation(ArkMotion.standard, value: showEmptyTrashAlert)
+        .arkAnimation(ArkMotion.standard, value: isSelectionMode)
     }
 
     // MARK: - Subviews
@@ -279,12 +274,11 @@ struct VideoGridView: View {
         VStack(spacing: 18) {
             Image(systemName: albumType == .trash ? "trash" : "film.stack")
                 .font(.system(size: 56, weight: .light))
-                .foregroundStyle(AppTheme.goldGradient)
-                .shadow(color: Color.appGold.opacity(0.3), radius: 12)
+                .foregroundStyle(Color.appIcon)
 
             Text(albumType == .trash ? "ごみ箱は空です" : "ビデオがありません")
                 .font(.title3.weight(.bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
 
             if albumType != .trash {
                 Text(searchText.isEmpty
@@ -305,33 +299,33 @@ struct VideoGridView: View {
             if isSelectionMode {
                 Button(allVideosSelected ? "選択を解除" : "すべて選択", action: toggleSelectAll)
                     .disabled(filteredAndSortedVideos.isEmpty)
-                    .foregroundColor(accentGlowColor)
+                    .foregroundColor(Color.appIcon)
             }
         }
         
         ToolbarItem(placement: .navigationBarTrailing) {
             if isSelectionMode {
                 Button("キャンセル", action: exitSelectionMode)
-                    .foregroundColor(accentGlowColor)
+                    .foregroundColor(Color.appIcon)
             } else {
                 HStack {
                     if albumType == .trash {
                         Button("ごみ箱を空にする") {
                             showEmptyTrashAlert = true
                         }.disabled(videoMetadatas.isEmpty)
-                         .foregroundColor(.red)
+                         .foregroundColor(.appHeart)
                     } else {
                         Button(action: { showImportOptions = true }) {
                             Image(systemName: "plus")
-                                .foregroundColor(accentGlowColor)
+                                .foregroundColor(Color.appIcon)
                         }
                         Menu { menuContent } label: {
                             Image(systemName: "ellipsis.circle")
-                                .foregroundColor(accentGlowColor)
+                                .foregroundColor(Color.appIcon)
                         }
                         Button("選択") { isSelectionMode = true }
                             .disabled(videoMetadatas.isEmpty)
-                            .foregroundColor(accentGlowColor)
+                            .foregroundColor(Color.appIcon)
                     }
                 }
             }
@@ -341,25 +335,20 @@ struct VideoGridView: View {
     @ViewBuilder
     private var deleteButton: some View {
         Button(action: { Haptics.warning(); deleteSelectedVideos() }) {
-            Label("\(selectedVideos.count)件を削除", systemImage: "trash.fill")
-                .font(.headline.weight(.bold))
+            Label("\(selectedVideos.count)件を削除", systemImage: "trash")
+                .font(.headline.weight(.semibold))
                 .padding(.vertical, 15)
                 .frame(maxWidth: .infinity)
-                .background(
-                    selectedVideos.isEmpty
-                    ? AnyShapeStyle(Color.white.opacity(0.08))
-                    : AnyShapeStyle(LinearGradient(colors: [.red, .red.opacity(0.75)], startPoint: .top, endPoint: .bottom))
-                )
-                .foregroundStyle(selectedVideos.isEmpty ? Color.appTextTertiary : .white)
+                .background(selectedVideos.isEmpty ? Color.appControl : Color.appHeart)
+                .foregroundStyle(selectedVideos.isEmpty ? Color.appTextTertiary : Color.appOnDestructive)
                 .clipShape(Capsule())
-                .shadow(color: selectedVideos.isEmpty ? .clear : .red.opacity(0.35), radius: 10, x: 0, y: 4)
         }
         .buttonStyle(PressableCardStyle(scale: 0.97))
         .disabled(selectedVideos.isEmpty)
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
-        .background(.ultraThinMaterial)
-        .overlay(Rectangle().frame(height: 0.5).foregroundStyle(Color.white.opacity(0.1)), alignment: .top)
+        .background(Color.appDarkSurface)
+        .overlay(Rectangle().frame(height: 0.5).foregroundStyle(Color.appSeparator), alignment: .top)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -367,24 +356,19 @@ struct VideoGridView: View {
     private var restoreButton: some View {
         Button(action: { Haptics.success(); restoreSelectedVideos() }) {
             Label("\(selectedVideos.count)件を元に戻す", systemImage: "arrow.uturn.backward")
-                .font(.headline.weight(.bold))
+                .font(.headline.weight(.semibold))
                 .padding(.vertical, 15)
                 .frame(maxWidth: .infinity)
-                .background(
-                    selectedVideos.isEmpty
-                    ? AnyShapeStyle(Color.white.opacity(0.08))
-                    : AnyShapeStyle(AppTheme.goldGradient)
-                )
-                .foregroundStyle(selectedVideos.isEmpty ? Color.appTextTertiary : Color.appDarkBackground)
+                .background(selectedVideos.isEmpty ? Color.appControl : Color.appGold)
+                .foregroundStyle(selectedVideos.isEmpty ? Color.appTextTertiary : Color.appOnBlueAccent)
                 .clipShape(Capsule())
-                .shadow(color: selectedVideos.isEmpty ? .clear : Color.appGold.opacity(0.35), radius: 10, x: 0, y: 4)
         }
         .buttonStyle(PressableCardStyle(scale: 0.97))
         .disabled(selectedVideos.isEmpty)
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
-        .background(.ultraThinMaterial)
-        .overlay(Rectangle().frame(height: 0.5).foregroundStyle(Color.white.opacity(0.1)), alignment: .top)
+        .background(Color.appDarkSurface)
+        .overlay(Rectangle().frame(height: 0.5).foregroundStyle(Color.appSeparator), alignment: .top)
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -398,6 +382,9 @@ struct VideoGridView: View {
         
         Divider()
         
+        if albumName == "オフライン" {
+          Button("ストレージ使用状況") { showStorage = true }
+        }
         Picker("サムネイル", selection: $appSettings.thumbnailOption) {
             ForEach(ThumbnailOption.allCases) { option in
                 Text(option.description).tag(option)
@@ -446,7 +433,7 @@ struct VideoGridView: View {
                               lineWidth: isSelectionMode && isSelected ? 2 : 0.5)
         )
         .scaleEffect(isSelectionMode && isSelected ? 0.94 : 1.0)
-        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isSelected)
+        .arkAnimation(ArkMotion.standard, value: isSelected)
         .contentShape(Rectangle())
         .onTapGesture {
             if isSelectionMode {
@@ -527,7 +514,7 @@ struct VideoGridView: View {
     }
 
     private func deleteSelectedVideos() {
-        withAnimation {
+        withArkAnimation {
             for url in selectedVideos {
                 if albumType == .trash {
                     videoManager.deletePermanently(url: url)
@@ -541,7 +528,7 @@ struct VideoGridView: View {
     }
 
     private func deleteSingleVideo(at url: URL) {
-        withAnimation {
+        withArkAnimation {
             if albumType == .trash {
                 videoManager.deletePermanently(url: url)
             } else {
@@ -552,7 +539,7 @@ struct VideoGridView: View {
     }
 
     private func restoreSelectedVideos() {
-        withAnimation {
+        withArkAnimation {
             for url in selectedVideos {
                 videoManager.restoreVideoFromTrash(url: url)
             }
@@ -562,7 +549,7 @@ struct VideoGridView: View {
     }
 
     private func restoreSingleVideo(at url: URL) {
-        withAnimation {
+        withArkAnimation {
             videoManager.restoreVideoFromTrash(url: url)
             loadVideos()
         }

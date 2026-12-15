@@ -94,26 +94,42 @@ struct AlbumListView: View {
         }
     }
 
+    /// 一覧の画面．modifier の連なりが長いと，CI の Xcode で型の推論が時間切れになるので，
+    /// 本体・確認のアラート・シートの 3 つに分けて組み立てる．
     private var content: some View {
-        Group {
-            ZStack {
-                AppBackground()
+        contentWithAlerts
+            .sheet(isPresented: $stepUp) { PINAuthSheet(stepUp: true) }
+            .sheet(isPresented: $isShowingPINPrompt) { PINAuthSheet(stepUp: false) }
+            .onAppear {
+                videoManager.loadAlbums()
+            }
+    }
 
-                GeometryReader { geo in
-                    ScrollView {
-                        VStack(spacing: 36) {
-                            if localOnly { localSection(width: geo.size.width) }
-                            else { serverSection(width: geo.size.width) }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 24)
+    /// 一覧の本体．タイトル・検索・引っ張って更新・ツールバーまで．
+    private var listContent: some View {
+        ZStack {
+            AppBackground()
+
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 36) {
+                        if localOnly { localSection(width: geo.size.width) }
+                        else { serverSection(width: geo.size.width) }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 24)
                 }
             }
-            .navigationTitle(localOnly ? "端末のアルバム" : "ファイル")
-            .searchable(text: $searchText, prompt: "ライブラリを検索")
-            .refreshable { await refresh() }
-            .toolbar { toolbarContent }
+        }
+        .navigationTitle(localOnly ? "端末のアルバム" : "ファイル")
+        .searchable(text: $searchText, prompt: "ライブラリを検索")
+        .refreshable { await refresh() }
+        .toolbar { toolbarContent }
+    }
+
+    /// 作成・削除・サーバー停止の確認のアラート．
+    private var contentWithAlerts: some View {
+        listContent
             .alert("ローカルアルバム", isPresented: $isShowingCreateAlbumAlert) {
                 TextField("アルバム名", text: $newAlbumName)
                 Button("作成", action: createAlbum)
@@ -143,12 +159,6 @@ struct AlbumListView: View {
             } message: {
                 Text("Mac側のサーバーアプリを終了します。再起動するにはMacを直接操作する必要があります。")
             }
-            .sheet(isPresented: $stepUp) { PINAuthSheet(stepUp: true) }
-            .sheet(isPresented: $isShowingPINPrompt) { PINAuthSheet(stepUp: false) }
-            .onAppear {
-                videoManager.loadAlbums()
-            }
-        }
     }
 
     // MARK: - Local Section

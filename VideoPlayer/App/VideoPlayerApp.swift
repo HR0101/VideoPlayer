@@ -10,6 +10,9 @@ struct VideoPlayerApp: App {
     @StateObject private var downloadManager = DownloadManager()
     @StateObject private var navState = AppNavigationState()
     @StateObject private var remoteControlViewModel = RemoteControlViewModel()
+    /// 端末に保存したサーバーのアルバム（#132）。
+    @StateObject private var offlineStore = OfflineAlbumStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         // 動画アプリとして、端末のサイレント（消音）スイッチに関係なく音声を再生する。
@@ -39,6 +42,15 @@ struct VideoPlayerApp: App {
                     .environmentObject(downloadManager)
                     .environmentObject(navState)
                     .environmentObject(remoteControlViewModel)
+                    .environmentObject(offlineStore)
+                    // サーバーにつないだら，そのサーバーから保存したアルバムの増減を合わせる（#132）。
+                    .onChange(of: serverManager.currentAddress, initial: true) { _, address in
+                        if let address { offlineStore.syncAll(serverAddress: address) }
+                    }
+                    // オフライン中に変えた視聴位置やお気に入りが残っていれば，アプリに戻ったときに送る（#132）。
+                    .onChange(of: scenePhase) { _, phase in
+                        if phase == .active { Task { await PlaybackSyncService.shared.sendPending() } }
+                    }
 
                 if downloadManager.isDownloading || downloadManager.successMessage != nil || downloadManager.errorMessage != nil {
                     DownloadStatusOverlay()

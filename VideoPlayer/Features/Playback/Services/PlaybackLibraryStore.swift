@@ -61,11 +61,23 @@ private struct PlaybackSyncDocument: Codable {
 
 /// Web・iOS・Androidで視聴状態を共有する同期サービスです．
 /// 通信に失敗してもローカル保存は維持し，次回接続時にLWWで再マージします．
+///
+/// オフライン中（サーバーにつながっていない，または送れなかった）の変更は，文書ごと端末に残り，
+/// 「未送信あり」の印を立てておく．つないだとき（`connect`）や，アプリに戻ったとき（`sendPending`）に送る（#132）。
+/// サーバーは項目ごとに新しい方を残すので，オフライン中の変更と，ほかの端末の変更がぶつかっても失われない。
 @MainActor
-final class PlaybackSyncService {
+final class PlaybackSyncService: ObservableObject {
   static let shared = PlaybackSyncService()
 
+  /// サーバーへまだ送れていない変更があるか（アプリを閉じても残る）。
+  @Published private(set) var hasPendingChanges: Bool
+
+  private let defaults: UserDefaults
+  private let session: URLSession
+  /// 同期した結果を，お気に入りなどの各マネージャーへ書き戻すか（テストでは書き戻さない）。
+  private let appliesToManagers: Bool
   private let documentKey = "playback_sync_document_v1"
+  private let pendingKey = "playback_sync_pending_v1"
   private let historyKey = "playback_history_ids"
   private let favoritesKey = "favorite_media_ids"
   private let shortsFavoritesKey = "shorts_favorite_clips"
@@ -78,14 +90,19 @@ final class PlaybackSyncService {
   private var pushTask: Task<Void, Never>?
   private var generation = 0
 
-  private init() {
+  init(defaults: UserDefaults = .standard, session: URLSession = .shared, appliesToManagers: Bool = true) {
+    self.defaults = defaults
+    self.session = session
+    self.appliesToManagers = appliesToManagers
+    hasPendingChanges = defaults.bool(forKey: pendingKey)
     if
-      let data = UserDefaults.standard.data(forKey: documentKey),
+      let data = defaults.data(forKey: documentKey),
       let decoded = try? JSONDecoder().decode(PlaybackSyncDocument.self, from: data)
     {
       document = decoded
     } else {
       document = Self.makeMigratedDocument(
+        defaults: defaults,
         historyKey: historyKey,
         favoritesKey: favoritesKey,
         shortsFavoritesKey: shortsFavoritesKey
@@ -100,7 +117,7 @@ final class PlaybackSyncService {
 
     guard let url = URL(string: "\(serverAddress)/sync") else { return }
     do {
-      let (data, response) = try await URLSession.shared.data(
+      let (data, response) = try await session.data(
         for: ServerAuth.request(url, address: serverAddress)
       )
       guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
@@ -112,6 +129,18 @@ final class PlaybackSyncService {
     } catch {
       // LAN切断中はローカル状態を維持し，次回の接続で再同期します．
     }
+  }
+
+  /// まだ送れていない変更があれば，最後につないだサーバーへ送る（アプリに戻ったときに呼ぶ）。
+  func sendPending() async {
+    guard hasPendingChanges, serverAddress != nil else { return }
+    pushTask?.cancel()
+    await pushNow()
+  }
+
+  /// 同期文書の中のお気に入りの状態（記録が無ければ nil）。
+  func favoriteState(videoID: String) -> Bool? {
+    document.favorites[videoID]?.on
   }
 
   func resumeTime(videoID: String) -> Double? {
@@ -173,6 +202,7 @@ final class PlaybackSyncService {
 
   private func markDirty() {
     generation += 1
+    setPending(true)
     persistDocument()
     guard serverAddress != nil else { return }
     pushTask?.cancel()
@@ -191,7 +221,7 @@ final class PlaybackSyncService {
       var request = ServerAuth.request(url, address: serverAddress, method: "PUT")
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = try JSONEncoder().encode(document)
-      let (data, response) = try await URLSession.shared.data(for: request)
+      let (data, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
       let remote = try JSONDecoder().decode(PlaybackSyncDocument.self, from: data)
       document = merge(document, remote)
@@ -199,6 +229,8 @@ final class PlaybackSyncService {
       persistDocument()
       if generation != sentGeneration {
         markDirty()
+      } else {
+        setPending(false)
       }
     } catch {
       // 次のローカル更新またはサーバー再接続時に再送します．
@@ -241,7 +273,14 @@ final class PlaybackSyncService {
     return result
   }
 
+  private func setPending(_ pending: Bool) {
+    guard hasPendingChanges != pending else { return }
+    hasPendingChanges = pending
+    defaults.set(pending, forKey: pendingKey)
+  }
+
   private func applyDocument() {
+    guard appliesToManagers else { return }
     let historyIDs = document.history.map(\.id)
     let favoriteIDs = Set(
       document.favorites.compactMap { $0.value.on ? $0.key : nil }
@@ -264,7 +303,7 @@ final class PlaybackSyncService {
 
   private func persistDocument() {
     guard let data = try? JSONEncoder().encode(document) else { return }
-    UserDefaults.standard.set(data, forKey: documentKey)
+    defaults.set(data, forKey: documentKey)
   }
 
   private static var nowMilliseconds: Double {
@@ -272,20 +311,21 @@ final class PlaybackSyncService {
   }
 
   private static func makeMigratedDocument(
+    defaults: UserDefaults,
     historyKey: String,
     favoritesKey: String,
     shortsFavoritesKey: String
   ) -> PlaybackSyncDocument {
     var migrated = PlaybackSyncDocument()
-    let history = UserDefaults.standard.stringArray(forKey: historyKey) ?? []
+    let history = defaults.stringArray(forKey: historyKey) ?? []
     migrated.history = history.enumerated().map { index, id in
       PlaybackSyncHistoryEntry(id: id, at: Double(history.count - index))
     }
-    for id in UserDefaults.standard.stringArray(forKey: favoritesKey) ?? [] {
+    for id in defaults.stringArray(forKey: favoritesKey) ?? [] {
       migrated.favorites[id] = PlaybackSyncMarkEntry(on: true, at: 1)
     }
     if
-      let data = UserDefaults.standard.data(forKey: shortsFavoritesKey),
+      let data = defaults.data(forKey: shortsFavoritesKey),
       let clips = try? JSONDecoder().decode([ShortsFavoriteClip].self, from: data)
     {
       for clip in clips {

@@ -6,6 +6,7 @@ struct AlbumListView: View {
     @EnvironmentObject var serverBrowser: ServerBrowser
 
     @EnvironmentObject var serverManager: ServerConnectionViewModel
+    @EnvironmentObject private var offlineStore: OfflineAlbumStore
     @ObservedObject private var favorites = FavoritesManager.shared
     @ObservedObject private var shortsFavorites = ShortsFavoritesManager.shared
     
@@ -395,6 +396,20 @@ struct AlbumListView: View {
     }
 
     // MARK: - サーバー用コンポーネント
+    /// 端末に保存する・外す（#132）。全件の仮想アルバムは大きすぎるので出さない。
+    @ViewBuilder
+    private func offlineMenuButton(album: RemoteAlbumInfo, address: String) -> some View {
+        if offlineStore.isSaved(album.id) {
+            Button { offlineStore.remove(album.id) } label: {
+                Label("端末から外す", systemImage: "arrow.down.circle.dotted")
+            }
+        } else {
+            Button { offlineStore.save(album, serverAddress: address) } label: {
+                Label("端末に保存", systemImage: "arrow.down.circle")
+            }
+        }
+    }
+
     private func serverListRow(album: RemoteAlbumInfo, address: String, icon: String, displayName: String? = nil) -> some View {
         NavigationLink(destination: RemoteVideoListView(serverName: album.name, serverAddress: address, albumID: album.id, allServerAlbums: serverManager.albums)) {
             HStack(spacing: 16) {
@@ -422,6 +437,7 @@ struct AlbumListView: View {
         .buttonStyle(PressableCardStyle(scale: 0.98))
         .contextMenu {
             if album.name != "ALL VIDEOS" && album.name != "ALL PHOTOS" {
+                offlineMenuButton(album: album, address: address)
                 Button(role: .destructive) {
                     deleteServerAlbum(album: album, address: address)
                 } label: { Label("削除", systemImage: "trash") }
@@ -451,6 +467,7 @@ struct AlbumListView: View {
         .buttonStyle(PressableCardStyle())
         .contextMenu {
             if album.name != "ALL VIDEOS" && album.name != "ALL PHOTOS" {
+                offlineMenuButton(album: album, address: address)
                 Button(role: .destructive) {
                     deleteServerAlbum(album: album, address: address)
                 } label: { Label("削除", systemImage: "trash") }

@@ -52,26 +52,43 @@ enum ServerAuth {
         return prefix + "\(origin.scheme)://\(origin.host):\(origin.port)"
     }
 
+    // MARK: PIN の保管（#9）
+    //
+    // PIN はキーチェーンに置く（以前の `UserDefaults` の平文の値は，最初に使うときに移して消す）。
+    // 鍵は scheme・host・port をそろえた形なので，同じ Mac でもポートが違えば混ざらない。
+    // - 401 を受けたら，保存してある PIN は合っていないので消す（PIN の入力をやり直す）。
+    // - 「接続解除」はつなぎ直すためのものなので，PIN は残す。
+
+    /// 実機（署名したアプリ）ではキーチェーン。キーチェーンを使えない署名なしのテスト用のアプリでは，動かしている間だけ覚える。
+    private static let usesKeychain = KeychainPINStorage.isAvailable()
+    private static let pinStorage: PINStorage = usesKeychain ? KeychainPINStorage() : MemoryPINStorage()
+    private static var didMigrateLegacyPINs = false
+
+    /// 以前の平文の PIN を，一度だけキーチェーンへ移す。
+    private static func migrateLegacyPINsIfNeeded() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !didMigrateLegacyPINs else { return }
+        didMigrateLegacyPINs = true
+        // キーチェーンを使えないときは移さない（覚えるのは動かしている間だけなので，移して消すと失われる）。
+        guard usesKeychain else { return }
+        LegacyPINMigration.run(defaults: .standard, storage: pinStorage)
+    }
+
     static func pin(for address: String) -> String? {
-        let defaults = UserDefaults.standard
-        let currentKey = key(for: address)
-        if let origin = ServerOrigin(address: address), origin.host.hasSuffix(".local") {
-          let oldKey = prefix + "\(origin.scheme)://\(origin.host).:\(origin.port)"
-          if let oldPIN = defaults.string(forKey: oldKey) {
-            if defaults.string(forKey: currentKey) == nil { defaults.set(oldPIN, forKey: currentKey) }
-            defaults.removeObject(forKey: oldKey)
-          }
-        }
-        let v = defaults.string(forKey: currentKey)
+        migrateLegacyPINsIfNeeded()
+        let v = pinStorage.read(key(for: address))
         return (v?.isEmpty == false) ? v : nil
     }
 
     static func setPIN(_ pin: String, for address: String) {
-        UserDefaults.standard.set(pin, forKey: key(for: address))
+        migrateLegacyPINsIfNeeded()
+        pinStorage.write(pin, account: key(for: address))
     }
 
     static func clear(for address: String) {
-        UserDefaults.standard.removeObject(forKey: key(for: address))
+        migrateLegacyPINsIfNeeded()
+        pinStorage.delete(key(for: address))
     }
 
     /// JSON・API・メディア系 URLSession リクエスト用: 同一サーバー向けの場合のみ PIN ヘッダを付与

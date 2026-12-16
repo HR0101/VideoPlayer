@@ -20,16 +20,18 @@ enum RemoteControlServiceError: LocalizedError {
   }
 }
 
+/// Mac の再生をリモコンで操作する通信。
+/// テストでは `session` を差し替え，実際のネットワークなしで確かめる（#8）。
 enum RemoteControlService {
   private static let requestTimeout: TimeInterval = 10
 
-  static func fetchState(serverAddress: String) async throws -> RemotePlaybackState {
+  static func fetchState(serverAddress: String, session: URLSession = .shared) async throws -> RemotePlaybackState {
     let request = try makeRequest(
       serverAddress: serverAddress,
       path: "/remote/playback",
       method: "GET"
     )
-    let data = try await execute(request)
+    let data = try await execute(request, session: session)
     do {
       return try JSONDecoder().decode(RemotePlaybackState.self, from: data)
     } catch {
@@ -39,7 +41,8 @@ enum RemoteControlService {
 
   static func send(
     _ command: RemoteControlCommand,
-    serverAddress: String
+    serverAddress: String,
+    session: URLSession = .shared
   ) async throws -> RemotePlaybackState {
     var request = try makeRequest(
       serverAddress: serverAddress,
@@ -47,7 +50,7 @@ enum RemoteControlService {
       method: "POST"
     )
     request.httpBody = try JSONEncoder().encode(command)
-    let data = try await execute(request)
+    let data = try await execute(request, session: session)
     do {
       return try JSONDecoder().decode(RemotePlaybackState.self, from: data)
     } catch {
@@ -58,7 +61,8 @@ enum RemoteControlService {
   static func open(
     videoID: String,
     albumID: String?,
-    serverAddress: String
+    serverAddress: String,
+    session: URLSession = .shared
   ) async throws {
     var request = try makeRequest(
       serverAddress: serverAddress,
@@ -68,18 +72,18 @@ enum RemoteControlService {
     request.httpBody = try JSONEncoder().encode(
       RemotePlaybackOpenCommand(videoID: videoID, albumID: albumID)
     )
-    _ = try await execute(request)
+    _ = try await execute(request, session: session)
   }
 
   // MARK: - 差分切り替え再生
 
-  static func fetchVariantState(serverAddress: String) async throws -> RemoteVariantState {
+  static func fetchVariantState(serverAddress: String, session: URLSession = .shared) async throws -> RemoteVariantState {
     let request = try makeRequest(
       serverAddress: serverAddress,
       path: "/remote/variant",
       method: "GET"
     )
-    let data = try await execute(request)
+    let data = try await execute(request, session: session)
     do {
       return try JSONDecoder().decode(RemoteVariantState.self, from: data)
     } catch {
@@ -89,7 +93,8 @@ enum RemoteControlService {
 
   static func sendVariant(
     _ command: RemoteVariantControlCommand,
-    serverAddress: String
+    serverAddress: String,
+    session: URLSession = .shared
   ) async throws -> RemoteVariantState {
     var request = try makeRequest(
       serverAddress: serverAddress,
@@ -97,7 +102,7 @@ enum RemoteControlService {
       method: "POST"
     )
     request.httpBody = try JSONEncoder().encode(command)
-    let data = try await execute(request)
+    let data = try await execute(request, session: session)
     do {
       return try JSONDecoder().decode(RemoteVariantState.self, from: data)
     } catch {
@@ -108,7 +113,8 @@ enum RemoteControlService {
   /// 選んだ差分を Mac の全画面で走らせる。並びはそのまま渡す（先頭が最初に見える1本）。
   static func openVariant(
     videoIDs: [String],
-    serverAddress: String
+    serverAddress: String,
+    session: URLSession = .shared
   ) async throws {
     var request = try makeRequest(
       serverAddress: serverAddress,
@@ -118,7 +124,7 @@ enum RemoteControlService {
     request.httpBody = try JSONEncoder().encode(
       RemoteVariantOpenCommand(videoIDs: videoIDs)
     )
-    _ = try await execute(request)
+    _ = try await execute(request, session: session)
   }
 
   private static func makeRequest(
@@ -137,8 +143,8 @@ enum RemoteControlService {
     return request
   }
 
-  private static func execute(_ request: URLRequest) async throws -> Data {
-    let (data, response) = try await URLSession.shared.data(for: request)
+  private static func execute(_ request: URLRequest, session: URLSession) async throws -> Data {
+    let (data, response) = try await session.data(for: request)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw RemoteControlServiceError.invalidResponse
     }

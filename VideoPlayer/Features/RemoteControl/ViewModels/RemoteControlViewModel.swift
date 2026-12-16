@@ -1,5 +1,56 @@
 import Foundation
 
+/// 「Macで再生」の結果。失敗は理由ごとに分け，操作した画面で出し分ける（#10）。
+enum MacPlaybackOutcome: Equatable {
+  case opened
+  /// ほかの送信の最中で，送らなかった（多重実行を防ぐ）
+  case busy
+  case failed(MacPlaybackFailure)
+}
+
+enum MacPlaybackFailure: Equatable {
+  /// Mac につながらない（Wi-Fi・タイムアウトなど）
+  case network
+  /// PIN が要る・合わない（401）
+  case authentication
+  /// Mac 側が今は受け付けない（409。別の再生の最中など）
+  case conflict(String)
+  /// そのほか（応答が読めない・ほかのエラー）
+  case other(String)
+
+  init(_ error: Error) {
+    switch error {
+    case RemoteControlServiceError.authenticationRequired:
+      self = .authentication
+    case RemoteControlServiceError.serverRejected(409, let message):
+      self = .conflict(message)
+    case RemoteControlServiceError.serverRejected(_, let message):
+      self = .other(message)
+    case RemoteControlServiceError.invalidResponse, RemoteControlServiceError.invalidServerAddress:
+      self = .other((error as? LocalizedError)?.errorDescription ?? "Macサーバーから正しい応答を受信できませんでした．")
+    default:
+      self = .network
+    }
+  }
+
+  var title: String {
+    switch self {
+    case .network: return "Macにつながりませんでした"
+    case .authentication: return "PINが必要です"
+    case .conflict: return "Macが受け付けませんでした"
+    case .other: return "Macで再生できませんでした"
+    }
+  }
+
+  var message: String {
+    switch self {
+    case .network: return "iPhoneとMacが同じWi-Fiにあるか，Macのサーバーが動いているか確かめてください．"
+    case .authentication: return "MacサーバーのPINを入力してから，もう一度お試しください．"
+    case .conflict(let message), .other(let message): return message
+    }
+  }
+}
+
 @MainActor
 final class RemoteControlViewModel: ObservableObject {
   @Published private(set) var playbackState = RemotePlaybackState.idle
@@ -10,15 +61,46 @@ final class RemoteControlViewModel: ObservableObject {
   @Published private(set) var isSendingCommand = false
   @Published var errorMessage: String?
 
-  private let pollingIntervalNanoseconds: UInt64 = 1_000_000_000
-  private let openRefreshDelayNanoseconds: UInt64 = 350_000_000
+  private let session: URLSession
+  private let pollingIntervalNanoseconds: UInt64
+  private let openRefreshDelayNanoseconds: UInt64
   private var pollingTask: Task<Void, Never>?
   private var serverAddress: String?
+
+  // MARK: 古い応答を捨てる（#7）
+  //
+  // 定期の状態取得と操作は同時に走るので，遅れて返った古い応答で新しい表示を巻き戻さないようにする。
+  // - 送るたびに通し番号を振り，すでに画面へ出した番号より古い応答は捨てる。
+  // - つなぐ先を替えたら（画面を離れたら）`epoch` を進め，前のつなぎ先の応答は捨てる。
+
+  /// 要求ごとの通し番号。
+  private var nextSequence = 0
+  /// 画面へ出した応答のうち，いちばん新しい番号（通常再生・差分切り替え再生で別々に持つ）。
+  private var appliedPlaybackSequence = 0
+  private var appliedVariantSequence = 0
+  /// つなぎ先を替えるたびに進める。
+  private var epoch = 0
+
+  private struct Ticket {
+    let sequence: Int
+    let epoch: Int
+    let serverAddress: String
+  }
+
+  init(
+    session: URLSession = .shared,
+    pollingIntervalNanoseconds: UInt64 = 1_000_000_000,
+    openRefreshDelayNanoseconds: UInt64 = 350_000_000
+  ) {
+    self.session = session
+    self.pollingIntervalNanoseconds = pollingIntervalNanoseconds
+    self.openRefreshDelayNanoseconds = openRefreshDelayNanoseconds
+  }
 
   func start(serverAddress: String?) {
     guard self.serverAddress != serverAddress || pollingTask == nil else { return }
     stop()
-    self.serverAddress = serverAddress
+    switchServer(to: serverAddress)
     guard serverAddress != nil else {
       playbackState = .idle
       variantState = .idle
@@ -37,13 +119,18 @@ final class RemoteControlViewModel: ObservableObject {
     }
   }
 
+  /// 定期の取得を止める。返ってくる途中の応答も捨てる。
   func stop() {
     pollingTask?.cancel()
     pollingTask = nil
+    epoch += 1
   }
 
   func refresh(showLoading: Bool = false) async {
-    guard let serverAddress else {
+    // 操作を送っている間は取りに行かない。後から出した取得が操作より先に処理されると，
+    // 操作前の状態が「新しい番号」で画面に出て，操作の応答のほうが捨てられてしまうため。
+    if isSendingCommand && !showLoading { return }
+    guard let ticket = makeTicket() else {
       playbackState = .idle
       variantState = .idle
       return
@@ -53,51 +140,52 @@ final class RemoteControlViewModel: ObservableObject {
 
     // 通常再生と差分切り替え再生は別のプレイヤーなので、1 回の更新で両方を見に行く。
     // 順番待ちさせると更新が 2 倍もたつくため、並べて投げて両方そろってから反映する。
-    async let playback = RemoteControlService.fetchState(serverAddress: serverAddress)
-    async let variant = RemoteControlService.fetchVariantState(serverAddress: serverAddress)
+    async let playback = RemoteControlService.fetchState(serverAddress: ticket.serverAddress, session: session)
+    async let variant = RemoteControlService.fetchVariantState(serverAddress: ticket.serverAddress, session: session)
 
     do {
       let (fetchedPlayback, fetchedVariant) = try await (playback, variant)
-      guard !Task.isCancelled, self.serverAddress == serverAddress else { return }
-      playbackState = fetchedPlayback
-      variantState = fetchedVariant
-      errorMessage = nil
+      guard !Task.isCancelled else { return }
+      applyPlayback(fetchedPlayback, ticket: ticket)
+      applyVariant(fetchedVariant, ticket: ticket)
     } catch {
-      errorMessage = displayMessage(for: error)
+      applyError(error, ticket: ticket)
     }
   }
 
   func send(action: RemoteControlAction, value: Double? = nil) async {
-    guard let serverAddress, !isSendingCommand else { return }
+    guard !isSendingCommand, let ticket = makeTicket() else { return }
     isSendingCommand = true
     defer { isSendingCommand = false }
 
     do {
-      playbackState = try await RemoteControlService.send(
+      let state = try await RemoteControlService.send(
         RemoteControlCommand(action: action, value: value),
-        serverAddress: serverAddress
+        serverAddress: ticket.serverAddress,
+        session: session
       )
-      errorMessage = nil
+      applyPlayback(state, ticket: ticket)
     } catch {
-      errorMessage = displayMessage(for: error)
+      applyError(error, ticket: ticket)
     }
   }
 
   // MARK: - 差分切り替え再生
 
   func sendVariant(action: RemoteVariantControlAction, value: Double? = nil) async {
-    guard let serverAddress, !isSendingCommand else { return }
+    guard !isSendingCommand, let ticket = makeTicket() else { return }
     isSendingCommand = true
     defer { isSendingCommand = false }
 
     do {
-      variantState = try await RemoteControlService.sendVariant(
+      let state = try await RemoteControlService.sendVariant(
         RemoteVariantControlCommand(action: action, value: value),
-        serverAddress: serverAddress
+        serverAddress: ticket.serverAddress,
+        session: session
       )
-      errorMessage = nil
+      applyVariant(state, ticket: ticket)
     } catch {
-      errorMessage = displayMessage(for: error)
+      applyError(error, ticket: ticket)
     }
   }
 
@@ -108,38 +196,36 @@ final class RemoteControlViewModel: ObservableObject {
     serverAddress: String
   ) async -> Bool {
     guard !isSendingCommand else { return false }
-    self.serverAddress = serverAddress
+    switchServer(to: serverAddress)
+    guard let ticket = makeTicket() else { return false }
     isSendingCommand = true
     defer { isSendingCommand = false }
 
     do {
-      try await RemoteControlService.openVariant(
-        videoIDs: videoIDs,
-        serverAddress: serverAddress
-      )
+      try await RemoteControlService.openVariant(videoIDs: videoIDs, serverAddress: serverAddress, session: session)
       errorMessage = nil
       // Mac 側がプレイヤーを組み立てるのを少し待ってから状態を引き直す。
       try? await Task.sleep(nanoseconds: openRefreshDelayNanoseconds)
-      if let refreshed = try? await RemoteControlService.fetchVariantState(
-        serverAddress: serverAddress
-      ) {
-        variantState = refreshed
+      if let refreshTicket = makeTicket(),
+         let refreshed = try? await RemoteControlService.fetchVariantState(serverAddress: serverAddress, session: session) {
+        applyVariant(refreshed, ticket: refreshTicket)
       }
       return true
     } catch {
-      errorMessage = displayMessage(for: error)
+      applyError(error, ticket: ticket)
       return false
     }
   }
 
-  @discardableResult
+  /// 動画を Mac で再生する。成功したときだけリモコンへ移り，失敗したら理由を返す（操作した画面で出す）。
   func openOnMac(
     videoID: String,
     albumID: String?,
     serverAddress: String
-  ) async -> Bool {
-    guard !isSendingCommand else { return false }
-    self.serverAddress = serverAddress
+  ) async -> MacPlaybackOutcome {
+    guard !isSendingCommand else { return .busy }
+    switchServer(to: serverAddress)
+    guard let ticket = makeTicket() else { return .failed(.other("サーバーアドレスが正しくありません．")) }
     isSendingCommand = true
     defer { isSendingCommand = false }
 
@@ -147,23 +233,66 @@ final class RemoteControlViewModel: ObservableObject {
       try await RemoteControlService.open(
         videoID: videoID,
         albumID: albumID,
-        serverAddress: serverAddress
+        serverAddress: serverAddress,
+        session: session
       )
       errorMessage = nil
       try? await Task.sleep(nanoseconds: openRefreshDelayNanoseconds)
-      if let refreshedState = try? await RemoteControlService.fetchState(
-        serverAddress: serverAddress
-      ) {
-        playbackState = refreshedState
+      if let refreshTicket = makeTicket(),
+         let refreshedState = try? await RemoteControlService.fetchState(serverAddress: serverAddress, session: session) {
+        applyPlayback(refreshedState, ticket: refreshTicket)
       }
-      return true
+      return .opened
     } catch {
-      errorMessage = displayMessage(for: error)
-      return false
+      applyError(error, ticket: ticket)
+      return .failed(MacPlaybackFailure(error))
     }
   }
 
-  private func displayMessage(for error: Error) -> String {
+  // MARK: - 応答の反映
+
+  /// つなぎ先を替える。替わったら前のつなぎ先の応答を捨てる。
+  private func switchServer(to address: String?) {
+    guard serverAddress != address else { return }
+    serverAddress = address
+    epoch += 1
+    appliedPlaybackSequence = 0
+    appliedVariantSequence = 0
+  }
+
+  private func makeTicket() -> Ticket? {
+    guard let serverAddress else { return nil }
+    nextSequence += 1
+    return Ticket(sequence: nextSequence, epoch: epoch, serverAddress: serverAddress)
+  }
+
+  /// 今のつなぎ先への，まだ捨てていない要求の応答か。
+  private func isCurrent(_ ticket: Ticket) -> Bool {
+    ticket.epoch == epoch && ticket.serverAddress == serverAddress
+  }
+
+  private func applyPlayback(_ state: RemotePlaybackState, ticket: Ticket) {
+    guard isCurrent(ticket), ticket.sequence > appliedPlaybackSequence else { return }
+    appliedPlaybackSequence = ticket.sequence
+    playbackState = state
+    errorMessage = nil
+  }
+
+  private func applyVariant(_ state: RemoteVariantState, ticket: Ticket) {
+    guard isCurrent(ticket), ticket.sequence > appliedVariantSequence else { return }
+    appliedVariantSequence = ticket.sequence
+    variantState = state
+    errorMessage = nil
+  }
+
+  /// 失敗も，前のつなぎ先や古い要求のものは出さない（新しい表示の上にエラーが出ないように）。
+  private func applyError(_ error: Error, ticket: Ticket) {
+    guard isCurrent(ticket),
+          ticket.sequence > max(appliedPlaybackSequence, appliedVariantSequence) else { return }
+    errorMessage = Self.displayMessage(for: error)
+  }
+
+  static func displayMessage(for error: Error) -> String {
     if let localizedError = error as? LocalizedError,
        let description = localizedError.errorDescription {
       return description

@@ -108,10 +108,16 @@ final class ServerConnectionViewModel: ObservableObject {
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: ServerAuth.request(url, address: serverAddress))
+            let request = ServerAuth.request(url, address: serverAddress)
+            let (data, response) = try await URLSession.shared.data(for: request)
             guard fetchID == id else { return }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if http.statusCode == 401 {
+                // 送った PIN は合っていないので消し，入力をやり直してもらう（#9）。
+                // 送ったあとに新しい PIN が保存されていたら（QR でつないだ直後など），それは消さない。
+                if let sent = request.value(forHTTPHeaderField: "X-Auth-PIN"), ServerAuth.pin(for: serverAddress) == sent {
+                    ServerAuth.clear(for: serverAddress)
+                }
                 RemoteVideoListViewModel.invalidateAllMediaCache()
                 self.authRequired = true
                 self.albums = []

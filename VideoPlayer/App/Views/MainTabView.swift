@@ -24,7 +24,7 @@ struct MainTabView: View {
     .onAppear { serverBrowser.startBrowsing() }
     .onChange(of: serverBrowser.discoveredServers) { _, servers in
       guard !serverBrowser.manualSelection else { return }
-      serverManager.updateServer(servers.first { $0.address != nil })
+      serverManager.updateServer(serverBrowser.autoConnectTarget())
     }
     .onChange(of: remoteAddress, initial: true) { _, address in remote.start(serverAddress: address) }
   }

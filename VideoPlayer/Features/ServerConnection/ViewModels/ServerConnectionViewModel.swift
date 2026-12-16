@@ -11,6 +11,8 @@ final class ServerConnectionViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var authRequired = false
+    /// QR からつなげなかったときに出す文（出したら nil に戻す）。
+    @Published var pairingMessage: String?
 
     private var fetchID = UUID()
     @Published private(set) var currentAddress: String?
@@ -42,6 +44,42 @@ final class ServerConnectionViewModel: ObservableObject {
                 guard self.server?.id == newServer.id else { return }
                 await fetchAlbums(serverAddress: address)
             }
+        }
+    }
+
+    /// Mac の画面の QR からつなぐ。PIN 認証がオンなら合言葉を PIN に替えて保存し，PIN を打たずにつなぐ。
+    func pair(_ link: PairingLink, browser: ServerBrowser, session: URLSession = .shared) async {
+        var pin: String?
+        if let token = link.token {
+            do {
+                pin = try await PairingClient.exchange(address: link.serverAddress, token: token, session: session)
+            } catch PairingClient.Failure.rejected {
+                pairingMessage = "このQRコードは使えません．Macの画面に出ているQRコードを，もう一度読み取ってください．"
+                return
+            } catch {
+                pairingMessage = "Macにつながりませんでした．iPhoneとMacが同じWi-Fiにあるか確かめてください．"
+                return
+            }
+        }
+        if let pin { ServerAuth.setPIN(pin, for: link.serverAddress) }
+
+        // つなぐ先は Bonjour で見つけた Mac（接続先の名前が IP と違うので，PIN もそちらへ保存する）。
+        browser.manualSelection = false
+        browser.prefer(name: link.serviceName, pin: pin)
+        guard let server = browser.discoveredServers.first(where: {
+            $0.name == link.serviceName && $0.address != nil
+        }), let address = server.address else {
+            // まだ見つかっていなければ，見つかったときに保存してつなぐ（MainTabView の自動接続）。
+            return
+        }
+        browser.applyPendingPIN(to: server)
+        if currentAddress == address {
+            // 同じ Mac にいて PIN の入力を待っていたなら，受け取った PIN でつなぎ直す。
+            ServerAuth.invalidateSession()
+            authRequired = false
+            await fetchAlbums(serverAddress: address)
+        } else {
+            updateServer(server)
         }
     }
 

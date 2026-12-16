@@ -66,7 +66,7 @@ private struct ShortsControls<Model: ShortsPlayback>: ViewModifier {
   @ObservedObject var model: Model
   let albums: [RemoteAlbumInfo]
   @ObservedObject private var likes = ShortsFavoritesManager.shared
-  @EnvironmentObject private var downloads: DownloadManager
+  @EnvironmentObject private var downloads: TransferCenter
   @EnvironmentObject private var navigation: AppNavigationState
   @Environment(\.dismiss) private var dismiss
   @State private var details: RemoteVideoInfo?

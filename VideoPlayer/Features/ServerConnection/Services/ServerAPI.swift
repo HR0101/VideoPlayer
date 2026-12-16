@@ -98,34 +98,6 @@ enum ServerAPI {
         return try await performDeletion(request, address: serverAddress)
     }
 
-    // URLSessionUploadTaskを使用してメモリを節約
-    static func uploadMedia(serverAddress: String, fileURL: URL, albumID: String) async throws -> Bool {
-        guard let url = URL(string: "\(serverAddress)/upload") else { return false }
-
-        // サーバー（Swifter）はボディを全てメモリへ展開してから処理するため、
-        // 上限超過のファイルを送りつけるとサーバー側でメモリ枯渇の危険がある。
-        // 上限は /server/status で公開されているので、送信前にこちらで弾く。
-        if let limit = await fetchMaxUploadBytes(serverAddress: serverAddress), limit > 0 {
-            let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if fileSize > limit {
-                print("⚠️ [UPLOAD] \(fileURL.lastPathComponent) はサーバーの上限（\(limit) bytes）を超えているため送信しません")
-                return false
-            }
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-
-        let filename = fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "upload"
-        request.setValue(filename, forHTTPHeaderField: "X-Filename")
-        request.setValue(albumID, forHTTPHeaderField: "X-Album-Id")
-        if let pin = ServerAuth.pin(for: serverAddress) { request.setValue(pin, forHTTPHeaderField: "X-Auth-PIN") }
-
-        let (_, response) = try await URLSession.shared.upload(for: request, fromFile: fileURL)
-        return (response as? HTTPURLResponse)?.statusCode == 200
-    }
-
     /// 差分動画の探索結果を取り出す。
     ///
     /// 検出はサーバー側で行う。実ファイルを持っているのは Mac だけで、
@@ -151,6 +123,10 @@ enum ServerAPI {
     }
 
     /// サーバーが受け付けるアップロード上限（バイト）。取得できなければ nil（チェックはスキップ）。
+    static func maxUploadBytes(serverAddress: String) async -> Int? {
+        await fetchMaxUploadBytes(serverAddress: serverAddress)
+    }
+
     private static func fetchMaxUploadBytes(serverAddress: String) async -> Int? {
         struct StatusData: Codable { let maxUploadBytes: Int? }
         guard let url = URL(string: "\(serverAddress)/server/status") else { return nil }

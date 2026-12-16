@@ -96,8 +96,12 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
         playClip()
     }
 
+    /// 切り出した位置から動き出してから覆いを外すための見張り。
+    private let startGate = ShortsClipStartGate()
+
     func playClip() {
         advanceTask?.cancel()
+        startGate.cancel()
         statusObserver?.invalidate()
         statusObserver = nil
 
@@ -162,13 +166,16 @@ final class RemoteShortsFavoritesViewModel: ObservableObject {
                 if self.player.currentItem != observedItem { return }
 
                 self.videoSize = observedItem.presentationSize
-                self.isLoading = false
 
+                // 覆い（isLoading）は，切り出した位置から動き出すまで外さない（元の動画の最初の画面を見せない）。
                 self.player.seek(to: CMTime(seconds: self.clipStartTime, preferredTimescale: 600)) { _ in
                     DispatchQueue.main.async {
-                        if self.player.currentItem == observedItem {
-                            self.player.play()
-                            self.isPlaying = true
+                        guard self.player.currentItem == observedItem else { return }
+                        self.player.play()
+                        self.isPlaying = true
+                        let player = self.player
+                        self.startGate.reveal(after: player, startsFrom: player.currentTime()) {
+                            if self.player.currentItem == observedItem { self.isLoading = false }
                         }
                     }
                 }

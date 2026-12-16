@@ -320,11 +320,11 @@ struct RemoteShortsFavoritesPlayerView: View {
                 .ignoresSafeArea()
                 .holdForDoubleSpeed(player: model.player) { model.togglePlay() }
 
-            if model.isLoading {
-                ProgressView().tint(.white).scaleEffect(1.5)
-            }
-
-            if !model.isPlaying {
+            // 読み込み中は，切り出した位置から動き出すまでサムネイルで覆う（元の動画の最初の画面を見せない）。
+            if model.isLoading, let video = model.currentVideo {
+                ShortsPreviewPage(video: video, serverAddress: model.serverAddress, fillsScreen: appSettings.shortsVideoFillScale >= 1)
+                    .allowsHitTesting(false)
+            } else if !model.isPlaying {
                 Image(systemName: "play.fill")
                     .font(.system(size: 60))
                     .foregroundColor(.white.opacity(0.8))

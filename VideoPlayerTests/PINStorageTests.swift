@@ -62,7 +62,10 @@ struct PINStorageTests {
     #expect(defaults.string(forKey: "serverPIN_http://mac.local:8080") == nil)
   }
 
-  @Test("キーチェーンに保存・取得・上書き・削除できる")
+  @Test(
+    "キーチェーンに保存・取得・上書き・削除できる",
+    .enabled(if: KeychainPINStorage.isAvailable(), "署名なしで組んだテスト用のアプリではキーチェーンを使えない")
+  )
   func keychainRoundTrip() {
     let storage = KeychainPINStorage(service: "com.HR.VideoPlayer.tests.\(UUID().uuidString)")
     let account = ServerAuth.key(for: "http://mac.local:8080")

@@ -55,8 +55,8 @@ struct RemoteControlTests {
         Self.replies[key] = queue
         return next
       }
-      DispatchQueue.global().asyncAfter(deadline: .now() + reply.delay) { [weak self] in
-        guard let self else { return }
+      // 応答を返し終えるまで，この要求の処理を持っておく（弱く持つと，先に消えて応答が返らない）。
+      DispatchQueue.global().asyncAfter(deadline: .now() + reply.delay) {
         if reply.fails {
           self.client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
           return

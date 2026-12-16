@@ -48,6 +48,29 @@ struct KeychainPINStorage: PINStorage {
   }
 }
 
+extension KeychainPINStorage {
+  /// キーチェーンを使えるか（署名なしで組んだテスト用のアプリでは使えない）。
+  static func isAvailable(service: String = "com.HR.VideoPlayer.serverPIN.probe") -> Bool {
+    let storage = KeychainPINStorage(service: service)
+    let account = "probe"
+    storage.write("1", account: account)
+    defer { storage.delete(account) }
+    return storage.read(account) == "1"
+  }
+}
+
+/// アプリを動かしている間だけ覚えておく保管場所。
+/// キーチェーンを使えないとき（署名なしのテスト用のアプリ）に使う。平文のまま端末に残さないため，
+/// `UserDefaults` には戻さない。
+final class MemoryPINStorage: PINStorage, @unchecked Sendable {
+  private let lock = NSLock()
+  private var values: [String: String] = [:]
+
+  func read(_ account: String) -> String? { lock.withLock { values[account] } }
+  func write(_ pin: String, account: String) { lock.withLock { values[account] = pin } }
+  func delete(_ account: String) { lock.withLock { values[account] = nil } }
+}
+
 /// 以前は PIN を `UserDefaults` の `serverPIN_*` に平文で置いていた。キーチェーンへ移し，元の値は消す。
 enum LegacyPINMigration {
   static let prefix = "serverPIN_"

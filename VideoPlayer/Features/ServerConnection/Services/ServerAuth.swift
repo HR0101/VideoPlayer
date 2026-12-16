@@ -59,7 +59,9 @@ enum ServerAuth {
     // - 401 を受けたら，保存してある PIN は合っていないので消す（PIN の入力をやり直す）。
     // - 「接続解除」はつなぎ直すためのものなので，PIN は残す。
 
-    private static let pinStorage: PINStorage = KeychainPINStorage()
+    /// 実機（署名したアプリ）ではキーチェーン。キーチェーンを使えない署名なしのテスト用のアプリでは，動かしている間だけ覚える。
+    private static let usesKeychain = KeychainPINStorage.isAvailable()
+    private static let pinStorage: PINStorage = usesKeychain ? KeychainPINStorage() : MemoryPINStorage()
     private static var didMigrateLegacyPINs = false
 
     /// 以前の平文の PIN を，一度だけキーチェーンへ移す。
@@ -68,6 +70,8 @@ enum ServerAuth {
         defer { stateLock.unlock() }
         guard !didMigrateLegacyPINs else { return }
         didMigrateLegacyPINs = true
+        // キーチェーンを使えないときは移さない（覚えるのは動かしている間だけなので，移して消すと失われる）。
+        guard usesKeychain else { return }
         LegacyPINMigration.run(defaults: .standard, storage: pinStorage)
     }
 

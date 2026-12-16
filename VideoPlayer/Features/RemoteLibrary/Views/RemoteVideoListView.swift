@@ -74,6 +74,8 @@ struct RemoteVideoListView: View {
     @State private var showUploadSourceMenu = false
     @State private var showVariantFinder = false
     @State private var showSwipeSort = false
+    /// 「Macで再生」の送信と失敗の表示（#10）。
+    @StateObject private var macPlayback = MacPlaybackController()
     @State private var showPhotoPicker = false
     @State private var showDocumentPicker = false
     @State private var isUploading = false
@@ -329,6 +331,11 @@ struct RemoteVideoListView: View {
             )
         }
         .fullScreenCover(isPresented: $showSwipeSort) { swipeSortView }
+        .macPlaybackFeedback(macPlayback) { failure in
+            Task {
+                await macPlayback.retry(failure, remote: remoteControlViewModel, onOpened: openRemote)
+            }
+        }
         .sheet(isPresented: $viewModel.needsStepUp) { PINAuthSheet(stepUp: true) }
         .onChange(of: viewModel.sessionExpired) { _, expired in
           guard expired, connection.currentAddress == serverAddress else { return }
@@ -733,6 +740,7 @@ struct RemoteVideoListView: View {
             } label: {
                 Label("Macで再生", systemImage: "display.and.arrow.down")
             }
+            .disabled(macPlayback.isOpening)
         }
         Button { videoForInfoSheet = video } label: { Label("詳細情報", systemImage: "info.circle") }
         Button {
@@ -761,18 +769,22 @@ struct RemoteVideoListView: View {
         }
     }
 
+    /// 成功したときだけリモコンへ移る。失敗したら，この画面に理由と「再試行」を出す（#10）。
     private func playOnMac(_ video: RemoteVideoInfo) {
         Task {
-            let didOpen = await remoteControlViewModel.openOnMac(
+            await macPlayback.play(
                 videoID: video.id,
                 albumID: albumID,
-                serverAddress: serverAddress
+                serverAddress: serverAddress,
+                remote: remoteControlViewModel,
+                onOpened: openRemote
             )
-            if didOpen {
-                Haptics.medium()
-                navState.isShowingRemote = true
-            }
         }
+    }
+
+    private func openRemote() {
+        Haptics.medium()
+        navState.isShowingRemote = true
     }
 
     private var moveTargetSheet: some View {

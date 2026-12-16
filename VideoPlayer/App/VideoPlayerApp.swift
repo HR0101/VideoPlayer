@@ -47,6 +47,23 @@ struct VideoPlayerApp: App {
                     .onChange(of: serverManager.currentAddress, initial: true) { _, address in
                         if let address { offlineStore.syncAll(serverAddress: address) }
                     }
+                    // Mac の画面の QR を読み取ると開く。PIN を打たずにその Mac へつなぐ。
+                    .onOpenURL { url in
+                        guard let link = PairingLink(url: url) else { return }
+                        navState.selectedTab = .home
+                        Task { await serverManager.pair(link, browser: serverBrowser) }
+                    }
+                    .alert(
+                        "QRコードでつなげませんでした",
+                        isPresented: Binding(
+                            get: { serverManager.pairingMessage != nil },
+                            set: { if !$0 { serverManager.pairingMessage = nil } }
+                        )
+                    ) {
+                        Button("OK", role: .cancel) {}
+                    } message: {
+                        Text(serverManager.pairingMessage ?? "")
+                    }
                     // オフライン中に変えた視聴位置やお気に入りが残っていれば，アプリに戻ったときに送る（#132）。
                     .onChange(of: scenePhase) { _, phase in
                         if phase == .active { Task { await PlaybackSyncService.shared.sendPending() } }

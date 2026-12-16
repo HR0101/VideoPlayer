@@ -8,7 +8,7 @@ struct RemotePhotoViewer: View {
     @State private var currentIndex: Int
     let serverAddress: String
     @Binding var isPresented: Bool
-    var downloadManager: DownloadManager?
+    var downloadManager: TransferCenter?
     @EnvironmentObject var appSettings: AppSettings
 
     @State private var scale: CGFloat = 1.0
@@ -21,7 +21,7 @@ struct RemotePhotoViewer: View {
         appSettings.photoTapNavigationMode == 1
     }
 
-    init(photos: [RemoteVideoInfo], initialIndex: Int, serverAddress: String, isPresented: Binding<Bool>, downloadManager: DownloadManager?) {
+    init(photos: [RemoteVideoInfo], initialIndex: Int, serverAddress: String, isPresented: Binding<Bool>, downloadManager: TransferCenter?) {
         self.photos = photos
         self._currentIndex = State(initialValue: initialIndex)
         self.serverAddress = serverAddress

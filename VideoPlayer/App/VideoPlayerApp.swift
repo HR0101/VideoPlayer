@@ -7,7 +7,8 @@ struct VideoPlayerApp: App {
     @StateObject private var appSettings = AppSettings()
     @StateObject private var serverBrowser = ServerBrowser()
     @StateObject private var serverManager = ServerConnectionViewModel()
-    @StateObject private var downloadManager = DownloadManager()
+    /// アップロード・ダウンロード（アプリを閉じても続く）。OS に裏で起こされたときにも，ここで作られる。
+    @StateObject private var downloadManager = TransferCenter.shared
     @StateObject private var navState = AppNavigationState()
     @StateObject private var remoteControlViewModel = RemoteControlViewModel()
     /// 端末に保存したサーバーのアルバム（#132）。
@@ -69,14 +70,15 @@ struct VideoPlayerApp: App {
                         if phase == .active { Task { await PlaybackSyncService.shared.sendPending() } }
                     }
 
-                if downloadManager.isDownloading || downloadManager.successMessage != nil || downloadManager.errorMessage != nil {
-                    DownloadStatusOverlay()
-                        .environmentObject(downloadManager)
-                        .padding(.bottom, 20)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .zIndex(100)
-                }
+                // 送り受けの進み具合。画面をふさがず，下に小さく出す。
+                TransferPanel(center: downloadManager)
+                    .padding(.bottom, 64)
+                    .zIndex(100)
             }
+        }
+        // 送り受けが終わると，OS がアプリを裏で起こす。届いた結果を受け取り終えるまで待つ。
+        .backgroundTask(.urlSession(BackgroundTransferEngine.sessionIdentifier)) {
+            await TransferCenter.shared.handleBackgroundEvents()
         }
     }
 }

@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		7934EB602DFF000000000012 /* MediaServerKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7934EB602DFF000000000011 /* MediaServerKit */; };
+		7934EC71000000000000000E /* TransfersWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7934EC710000000000000001 /* TransfersWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7934EC710000000000000010 /* MediaServerKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7934EC71000000000000000F /* MediaServerKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -25,12 +27,34 @@
 			remoteGlobalIDString = 7934EB322DFFEE7100C306D1;
 			remoteInfo = VideoPlayer;
 		};
+		7934EC71000000000000000B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 7934EB2B2DFFEE7100C306D1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7934EC710000000000000004;
+			remoteInfo = TransfersWidget;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		7934EC71000000000000000D /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				7934EC71000000000000000E /* TransfersWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		7934EB332DFFEE7100C306D1 /* VideoPlayer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VideoPlayer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7934EB402DFFEE7400C306D1 /* VideoPlayerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VideoPlayerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7934EB4A2DFFEE7400C306D1 /* VideoPlayerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VideoPlayerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7934EC710000000000000001 /* TransfersWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TransfersWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -40,6 +64,13 @@
 				Info.plist,
 			);
 			target = 7934EB322DFFEE7100C306D1 /* VideoPlayer */;
+		};
+		7934EC710000000000000003 /* Exceptions for "TransfersWidget" folder in "TransfersWidget" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 7934EC710000000000000004 /* TransfersWidget */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -60,6 +91,14 @@
 		7934EB4D2DFFEE7400C306D1 /* VideoPlayerUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = VideoPlayerUITests;
+			sourceTree = "<group>";
+		};
+		7934EC710000000000000002 /* TransfersWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				7934EC710000000000000003 /* Exceptions for "TransfersWidget" folder in "TransfersWidget" target */,
+			);
+			path = TransfersWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -87,6 +126,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7934EC710000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7934EC710000000000000010 /* MediaServerKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -96,6 +143,7 @@
 				7934EB352DFFEE7100C306D1 /* VideoPlayer */,
 				7934EB432DFFEE7400C306D1 /* VideoPlayerTests */,
 				7934EB4D2DFFEE7400C306D1 /* VideoPlayerUITests */,
+				7934EC710000000000000002 /* TransfersWidget */,
 				7934EB342DFFEE7100C306D1 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -106,6 +154,7 @@
 				7934EB332DFFEE7100C306D1 /* VideoPlayer.app */,
 				7934EB402DFFEE7400C306D1 /* VideoPlayerTests.xctest */,
 				7934EB4A2DFFEE7400C306D1 /* VideoPlayerUITests.xctest */,
+				7934EC710000000000000001 /* TransfersWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -120,10 +169,12 @@
 				7934EB2F2DFFEE7100C306D1 /* Sources */,
 				7934EB302DFFEE7100C306D1 /* Frameworks */,
 				7934EB312DFFEE7100C306D1 /* Resources */,
+				7934EC71000000000000000D /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				7934EC71000000000000000C /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				7934EB352DFFEE7100C306D1 /* VideoPlayer */,
@@ -182,6 +233,29 @@
 			productReference = 7934EB4A2DFFEE7400C306D1 /* VideoPlayerUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		7934EC710000000000000004 /* TransfersWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7934EC710000000000000008 /* Build configuration list for PBXNativeTarget "TransfersWidget" */;
+			buildPhases = (
+				7934EC710000000000000005 /* Sources */,
+				7934EC710000000000000006 /* Frameworks */,
+				7934EC710000000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				7934EC710000000000000002 /* TransfersWidget */,
+			);
+			name = TransfersWidget;
+			packageProductDependencies = (
+				7934EC71000000000000000F /* MediaServerKit */,
+			);
+			productName = TransfersWidget;
+			productReference = 7934EC710000000000000001 /* TransfersWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -202,6 +276,9 @@
 					7934EB492DFFEE7400C306D1 = {
 						CreatedOnToolsVersion = 16.4;
 						TestTargetID = 7934EB322DFFEE7100C306D1;
+					};
+					7934EC710000000000000004 = {
+						CreatedOnToolsVersion = 16.4;
 					};
 				};
 			};
@@ -225,6 +302,7 @@
 				7934EB322DFFEE7100C306D1 /* VideoPlayer */,
 				7934EB3F2DFFEE7400C306D1 /* VideoPlayerTests */,
 				7934EB492DFFEE7400C306D1 /* VideoPlayerUITests */,
+				7934EC710000000000000004 /* TransfersWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -245,6 +323,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		7934EB482DFFEE7400C306D1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7934EC710000000000000007 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -275,6 +360,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7934EC710000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -287,6 +379,11 @@
 			isa = PBXTargetDependency;
 			target = 7934EB322DFFEE7100C306D1 /* VideoPlayer */;
 			targetProxy = 7934EB4B2DFFEE7400C306D1 /* PBXContainerItemProxy */;
+		};
+		7934EC71000000000000000C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7934EC710000000000000004 /* TransfersWidget */;
+			targetProxy = 7934EC71000000000000000B /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -425,6 +522,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VideoPlayer/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "同じWi-Fi上のMacサーバーを自動検出し、動画や写真をストリーミング再生するために使用します。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "メディアを保存するために使用します";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "端末内の動画や写真をサーバーへアップロードするために、写真ライブラリへのアクセスを使用します。";
@@ -465,6 +564,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VideoPlayer/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "同じWi-Fi上のMacサーバーを自動検出し、動画や写真をストリーミング再生するために使用します。";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "メディアを保存するために使用します";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "端末内の動画や写真をサーバーへアップロードするために、写真ライブラリへのアクセスを使用します。";
@@ -564,6 +665,62 @@
 			};
 			name = Release;
 		};
+		7934EC710000000000000009 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FDKP7YY7G8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TransfersWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "送り受け";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.HR.VideoPlayer.TransfersWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		7934EC71000000000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FDKP7YY7G8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TransfersWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "送り受け";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.HR.VideoPlayer.TransfersWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -603,6 +760,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		7934EC710000000000000008 /* Build configuration list for PBXNativeTarget "TransfersWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7934EC710000000000000009 /* Debug */,
+				7934EC71000000000000000A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -614,6 +780,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		7934EB602DFF000000000011 /* MediaServerKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7934EB602DFF000000000010 /* XCLocalSwiftPackageReference "Packages/MediaServerKit" */;
+			productName = MediaServerKit;
+		};
+		7934EC71000000000000000F /* MediaServerKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 7934EB602DFF000000000010 /* XCLocalSwiftPackageReference "Packages/MediaServerKit" */;
 			productName = MediaServerKit;

@@ -18,7 +18,15 @@ final class LocalLibraryViewModel: ObservableObject {
         try? FileManager.default.createDirectory(at: trashDirectory, withIntermediateDirectories: true, attributes: nil)
 
         loadAlbums()
+        // Mac から保存した動画が入ったら，アルバムの一覧を読み直す（「Macから保存」ができたとき）。
+        importObserver = NotificationCenter.default.addObserver(
+            forName: Self.didImportNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.loadAlbums() }
+        }
     }
+
+    private var importObserver: NSObjectProtocol?
 
     // MARK: - Album Management
     func loadAlbums() {
@@ -82,6 +90,35 @@ final class LocalLibraryViewModel: ObservableObject {
                 return (ext == "mov" || ext == "mp4") && !url.lastPathComponent.hasPrefix(".")
             }
         }.value
+    }
+
+    // MARK: - Mac から保存した動画
+
+    /// Mac から「このアプリに保存」した動画を入れるアルバム。
+    static let downloadsAlbumName = "Macから保存"
+    /// 取り込んだら流す（オフラインのタブのアルバムの一覧を読み直す）。
+    static let didImportNotification = Notification.Name("LocalLibraryDidImport")
+
+    /// ダウンロードした動画を，`Documents/VideoAlbums/Macから保存/` へ移す（同じ名前があれば「名前 (2)」にする）。
+    /// 送り受けの後始末から呼ぶので，画面の状態には触れず，通知だけを流す。
+    nonisolated static func importDownloadedVideo(at file: URL, filename: String) throws -> URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let album = documents.appendingPathComponent("VideoAlbums").appendingPathComponent(downloadsAlbumName)
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: true)
+        let name = (filename as NSString).lastPathComponent
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension.isEmpty ? "mp4" : (name as NSString).pathExtension
+        var destination = album.appendingPathComponent("\(base).\(ext)")
+        var counter = 2
+        while FileManager.default.fileExists(atPath: destination.path) {
+            destination = album.appendingPathComponent("\(base) (\(counter)).\(ext)")
+            counter += 1
+        }
+        try FileManager.default.moveItem(at: file, to: destination)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: didImportNotification, object: nil)
+        }
+        return destination
     }
 
     // MARK: - Video Operations

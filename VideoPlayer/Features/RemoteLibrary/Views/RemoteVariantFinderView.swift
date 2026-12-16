@@ -57,6 +57,8 @@ struct RemoteVariantFinderView: View {
     @State private var selection: [String: Set<String>] = [:]
     /// 再生中の差分。この画面を閉じずに上へ重ねる（閉じるとスクロール位置を失う）。
     @State private var playing: [RemoteVideoInfo]?
+    /// 束ごとにスワイプで残す・ゴミ箱を決める（#132）。
+    @State private var isSwipeSorting = false
 
     /// 尋ね直す間隔。フレームの展開は1本あたり数秒かかるので、細かく叩いても意味がない。
     private static let pollInterval: Double = 1.2
@@ -78,6 +80,14 @@ struct RemoteVariantFinderView: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("閉じる") { dismiss() }
                         }
+                        ToolbarItem(placement: .primaryAction) {
+                            Button {
+                                isSwipeSorting = true
+                            } label: {
+                                Label("スワイプで仕分け", systemImage: "hand.draw")
+                            }
+                            .disabled(result?.groups.isEmpty ?? true)
+                        }
                     }
             }
             if let playing {
@@ -91,6 +101,17 @@ struct RemoteVariantFinderView: View {
         }
         .task { startPolling() }
         .onDisappear { pollTask?.cancel() }
+        .fullScreenCover(isPresented: $isSwipeSorting) {
+            SwipeSortView(
+                title: "差分を仕分け",
+                serverAddress: serverAddress,
+                sourceAlbumID: albumID,
+                session: .variants(result?.groups ?? [], videos: videos),
+                // 束の仕分けは残すかどうかを決めるだけにする（移すならアルバムの仕分けで）。
+                moveTargets: [],
+                onApplied: { startPolling() }
+            )
+        }
     }
 
     @ViewBuilder

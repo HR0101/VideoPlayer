@@ -39,18 +39,21 @@ struct CustomVideoPlayerContainer: View {
     let videoURL: URL
     /// サーバーのメディア ID。端末に保存したサーバーの動画を見るときに渡すと，視聴位置と履歴を同期に載せる（#132）。
     let syncID: String?
+    /// サーバーの動画をそのまま再生するときの，サーバーとメディア ID（認証とチャプターの絵に使う）。
+    let remote: (address: String, id: String)?
     /// 続きから再生する位置。
     private let startAt: Double
     /// 続きの位置まで進んだか（読み込み直後の 0 秒で，続きの位置を上書きしないため）。
     @State private var reachedStart = false
     @StateObject private var playerManager: PlayerViewModel
 
-    init(videoURL: URL, syncID: String? = nil) {
+    init(videoURL: URL, syncID: String? = nil, remote: (address: String, id: String)? = nil) {
         self.videoURL = videoURL
         self.syncID = syncID
+        self.remote = remote
         let startAt = syncID.flatMap { PlaybackSyncService.shared.resumeTime(videoID: $0) } ?? 0
         self.startAt = startAt
-        _playerManager = StateObject(wrappedValue: PlayerViewModel(videoURL: videoURL, startAt: startAt))
+        _playerManager = StateObject(wrappedValue: PlayerViewModel(videoURL: videoURL, serverAddress: remote?.address, startAt: startAt))
     }
 
     var body: some View {
@@ -58,7 +61,7 @@ struct CustomVideoPlayerContainer: View {
         if geo.size.width > geo.size.height {
           LandscapePlayer(manager: playerManager, close: { dismiss() })
         } else {
-          VideoStage(manager: playerManager, source: .local(videoURL), close: { dismiss() })
+          VideoStage(manager: playerManager, source: chapterSource, close: { dismiss() })
         }
       }
         .onAppear { startRecording() }
@@ -74,6 +77,11 @@ struct CustomVideoPlayerContainer: View {
           saveProgress()
           playerManager.shutdown()
         }
+    }
+
+    private var chapterSource: ChapterSource {
+      if let remote { return .remote(remote.address, remote.id) }
+      return .local(videoURL)
     }
 
     /// 履歴に載せ，見終わったら続きの位置を消す。オフラインでも端末に残り，つないだときに送る。

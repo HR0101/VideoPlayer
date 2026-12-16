@@ -73,6 +73,7 @@ struct RemoteVideoListView: View {
     
     @State private var showUploadSourceMenu = false
     @State private var showVariantFinder = false
+    @State private var showSwipeSort = false
     @State private var showPhotoPicker = false
     @State private var showDocumentPicker = false
     @State private var isUploading = false
@@ -285,6 +286,10 @@ struct RemoteVideoListView: View {
                             }
 
                             if !isVirtualAlbum {
+                                Button { showSwipeSort = true } label: {
+                                    Label("スワイプで仕分け", systemImage: "hand.draw")
+                                }
+                                .disabled(sortedAndFilteredVideos.isEmpty)
                                 if sortedAndFilteredVideos.filter({ !$0.isPhoto }).count >= 2 {
                                     Button {
                                         showVariantFinder = true
@@ -316,13 +321,14 @@ struct RemoteVideoListView: View {
             Button("ファイルアプリから選ぶ") { showDocumentPicker = true }
             Button("キャンセル", role: .cancel) {}
         }
-        .fullScreenCover(isPresented: $showVariantFinder) {
+        .fullScreenCover(isPresented: $showVariantFinder, onDismiss: refreshAfterSorting) {
             RemoteVariantFinderView(
                 serverAddress: serverAddress,
                 albumID: albumID,
                 videos: sortedAndFilteredVideos.filter { !$0.isPhoto }
             )
         }
+        .fullScreenCover(isPresented: $showSwipeSort) { swipeSortView }
         .sheet(isPresented: $viewModel.needsStepUp) { PINAuthSheet(stepUp: true) }
         .onChange(of: viewModel.sessionExpired) { _, expired in
           guard expired, connection.currentAddress == serverAddress else { return }
@@ -811,6 +817,26 @@ struct RemoteVideoListView: View {
         await viewModel.fetchVideos(serverAddress: serverAddress, albumID: albumID, allServerAlbums: allServerAlbums, forceRefresh: forceRefresh)
     }
     
+    /// スワイプで仕分ける（#132）。今の並びのまま 1 枚ずつ出す。
+    private var swipeSortView: some View {
+        SwipeSortView(
+            title: "スワイプで仕分け",
+            serverAddress: serverAddress,
+            sourceAlbumID: albumID,
+            session: .album(sortedAndFilteredVideos),
+            moveTargets: allServerAlbums.filter {
+                $0.id != albumID && $0.name != "ALL VIDEOS" && $0.name != "ALL PHOTOS"
+            },
+            onApplied: refreshAfterSorting
+        )
+    }
+
+    /// 仕分け・差分の削除のあとに，一覧を読み直す。
+    private func refreshAfterSorting() {
+        RemoteVideoListViewModel.invalidateAllMediaCache()
+        Task { await fetchVideosFromServer(forceRefresh: true) }
+    }
+
     private func executeMove(to targetID: String) {
         let ids = Array(selectedVideoIDs)
         Task {

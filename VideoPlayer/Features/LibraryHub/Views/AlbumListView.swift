@@ -9,6 +9,16 @@ struct AlbumListView: View {
     @EnvironmentObject private var offlineStore: OfflineAlbumStore
     @ObservedObject private var favorites = FavoritesManager.shared
     @ObservedObject private var shortsFavorites = ShortsFavoritesManager.shared
+    /// スマートアルバムの一覧（HR0101/ArkServer#121）。
+    @ObservedObject private var metadata = MediaMetadataManager.shared
+
+    /// スマートアルバムの作成・編集シートの対象。
+    private struct SmartAlbumEditorTarget: Identifiable {
+        let id = UUID()
+        let rule: SmartAlbumRule?
+    }
+    @State private var smartAlbumEditorTarget: SmartAlbumEditorTarget?
+    @State private var smartAlbumToDelete: SmartAlbumRule?
     
     @State private var stepUp = false
     @State private var newAlbumName = ""
@@ -86,6 +96,7 @@ struct AlbumListView: View {
                     if localOnly { Button("端末に作成") { isShowingCreateAlbumAlert = true } }
                     if !localOnly, serverManager.server?.address != nil {
                         Button("サーバーに作成") { isShowingCreateServerAlbumAlert = true }
+                        Button("スマートアルバムを作成") { smartAlbumEditorTarget = SmartAlbumEditorTarget(rule: nil) }
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -101,6 +112,21 @@ struct AlbumListView: View {
         contentWithAlerts
             .sheet(isPresented: $stepUp) { PINAuthSheet(stepUp: true) }
             .sheet(isPresented: $isShowingPINPrompt) { PINAuthSheet(stepUp: false) }
+            .sheet(item: $smartAlbumEditorTarget) { target in
+                SmartAlbumEditorSheet(initialRule: target.rule) { rule in
+                    metadata.upsertSmartAlbum(rule)
+                }
+            }
+            .alert(
+                "スマートアルバムを削除",
+                isPresented: Binding(get: { smartAlbumToDelete != nil }, set: { if !$0 { smartAlbumToDelete = nil } }),
+                presenting: smartAlbumToDelete
+            ) { rule in
+                Button("削除", role: .destructive) { metadata.deleteSmartAlbum(id: rule.id) }
+                Button("キャンセル", role: .cancel) {}
+            } message: { rule in
+                Text("「\(rule.name)」を削除しますか？\n中のメディアは消えません。")
+            }
             .onAppear {
                 videoManager.loadAlbums()
             }
@@ -243,6 +269,7 @@ struct AlbumListView: View {
                             virtualListRow(title: "お気に入り", icon: "heart", albumID: "FAVORITES", address: address, count: favorites.ids.count)
                             virtualListRow(title: "お気に入りショート", icon: "play.rectangle", albumID: "SHORTS_FAVORITES", address: address, count: shortsFavorites.clips.count)
                             virtualListRow(title: "再生履歴", icon: "clock.arrow.circlepath", albumID: "HISTORY", address: address, count: nil)
+                            smartAlbumListRows(address: address)
                             ForEach(libraryAlbums) { album in
                                 let isPhoto = album.name == "ALL PHOTOS"
                                 serverListRow(album: album, address: address, icon: isPhoto ? "photo.on.rectangle" : "film.stack")
@@ -259,6 +286,7 @@ struct AlbumListView: View {
                             virtualGridCell(title: "お気に入り", icon: "heart", albumID: "FAVORITES", address: address, count: favorites.ids.count)
                             virtualGridCell(title: "お気に入りショート", icon: "play.rectangle", albumID: "SHORTS_FAVORITES", address: address, count: shortsFavorites.clips.count)
                             virtualGridCell(title: "再生履歴", icon: "clock.arrow.circlepath", albumID: "HISTORY", address: address, count: nil)
+                            smartAlbumGridCells(address: address)
                             ForEach(libraryAlbums) { album in
                                 let isPhoto = album.name == "ALL PHOTOS"
                                 serverGridCell(album: album, address: address, icon: isPhoto ? "photo.on.rectangle" : "film.stack")
@@ -679,6 +707,33 @@ struct AlbumListView: View {
             .glassCard(cornerRadius: AppTheme.radiusM)
         }
         .buttonStyle(PressableCardStyle(scale: 0.98))
+    }
+
+    // MARK: - スマートアルバム（HR0101/ArkServer#121）
+    /// 規則で絞り込む仮想アルバム。長押しで編集・削除できる。
+    private func smartAlbumListRows(address: String) -> some View {
+        ForEach(metadata.smartAlbums) { rule in
+            virtualListRow(title: rule.name, icon: "sparkles.rectangle.stack", albumID: rule.virtualAlbumID, address: address, count: nil)
+                .contextMenu { smartAlbumMenu(rule) }
+        }
+    }
+
+    private func smartAlbumGridCells(address: String) -> some View {
+        ForEach(metadata.smartAlbums) { rule in
+            virtualGridCell(title: rule.name, icon: "sparkles.rectangle.stack", albumID: rule.virtualAlbumID, address: address, count: nil)
+                .contextMenu { smartAlbumMenu(rule) }
+        }
+    }
+
+    @ViewBuilder
+    private func smartAlbumMenu(_ rule: SmartAlbumRule) -> some View {
+        Text(rule.summary)
+        Button {
+            smartAlbumEditorTarget = SmartAlbumEditorTarget(rule: rule)
+        } label: { Label("編集", systemImage: "pencil") }
+        Button(role: .destructive) {
+            smartAlbumToDelete = rule
+        } label: { Label("削除", systemImage: "trash") }
     }
 
     // MARK: - Actions

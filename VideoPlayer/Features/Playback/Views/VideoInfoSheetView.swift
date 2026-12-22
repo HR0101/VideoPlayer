@@ -8,6 +8,7 @@ struct VideoInfoSheetView: View {
     let serverAddress: String
     @Environment(\.dismiss) var dismiss
     var downloadManager: TransferCenter?
+    @ObservedObject private var metadata = MediaMetadataManager.shared
 
     init(video: RemoteVideoInfo, serverAddress: String, downloadManager: TransferCenter? = nil) {
         self.video = video
@@ -65,6 +66,8 @@ struct VideoInfoSheetView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .glassCard(cornerRadius: AppTheme.radiusM)
 
+                    tagsAndRatingCard
+
                     Spacer(minLength: 24)
                 }
                 .padding(.horizontal, 20)
@@ -80,6 +83,45 @@ struct VideoInfoSheetView: View {
                 }
             }
         }
+    }
+
+    /// 星とタグ（HR0101/ArkServer#121）。星はここで直接変えられ，タグは画面を送って編集する。
+    private var tagsAndRatingCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("星")
+                .font(.caption)
+                .foregroundStyle(Color.appTextSecondary)
+            StarRatingControl(rating: Binding(
+                get: { metadata.rating(for: video.id) },
+                set: { metadata.setRating($0, for: video.id) }
+            ))
+            separator
+            NavigationLink {
+                MediaTagEditorView(video: video)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("タグ")
+                            .font(.caption)
+                            .foregroundStyle(Color.appTextSecondary)
+                        let tags = metadata.tags(for: video.id)
+                        Text(tags.isEmpty ? "タグを追加" : tags.map { "#\($0)" }.joined(separator: " "))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(tags.isEmpty ? Color.appTextSecondary : Color.appIcon)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.appTextTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(cornerRadius: AppTheme.radiusM)
     }
 
     private var separator: some View {

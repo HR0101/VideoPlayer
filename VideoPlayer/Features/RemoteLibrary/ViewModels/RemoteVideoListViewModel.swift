@@ -113,6 +113,13 @@ final class RemoteVideoListViewModel: ObservableObject {
             } catch {
                 errorMessage = "ショートお気に入り取得失敗: \(error.localizedDescription)"
             }
+        } else if let ruleID = SmartAlbumRule.ruleID(fromVirtualAlbumID: albumID) {
+            // スマートアルバムも仮想アルバム。全件を取ってきて，規則で絞り込む（HR0101/ArkServer#121）。
+            do {
+                videos = try await smartAlbumVideos(ruleID: ruleID, serverAddress: serverAddress, allServerAlbums: allServerAlbums, forceRefresh: forceRefresh)
+            } catch {
+                errorMessage = "スマートアルバムの取得に失敗しました: \(error.localizedDescription)"
+            }
         } else if albumID == "HOME" {
             do {
                 videos = try await fetchAllMedia(serverAddress: serverAddress, allServerAlbums: allServerAlbums, includePhotos: false, forceRefresh: forceRefresh).sorted { $0.importDate > $1.importDate }
@@ -132,6 +139,20 @@ final class RemoteVideoListViewModel: ObservableObject {
         }
         
         prewarmFirstVideo(serverAddress: serverAddress)
+    }
+
+    /// スマートアルバムを，読み込み中の表示を出さずに絞り込み直す（タグ・星・規則を変えたとき）。
+    func refilterSmartAlbum(albumID: String, serverAddress: String, allServerAlbums: [RemoteAlbumInfo]) async {
+        guard let ruleID = SmartAlbumRule.ruleID(fromVirtualAlbumID: albumID) else { return }
+        guard let refreshed = try? await smartAlbumVideos(ruleID: ruleID, serverAddress: serverAddress, allServerAlbums: allServerAlbums) else { return }
+        if refreshed != videos { videos = refreshed }
+    }
+
+    private func smartAlbumVideos(ruleID: UUID, serverAddress: String, allServerAlbums: [RemoteAlbumInfo], forceRefresh: Bool = false) async throws -> [RemoteVideoInfo] {
+        let allMedia = try await fetchAllMedia(serverAddress: serverAddress, allServerAlbums: allServerAlbums, forceRefresh: forceRefresh)
+        let metadata = MediaMetadataManager.shared
+        guard let rule = metadata.smartAlbum(id: ruleID) else { return [] }
+        return metadata.matchingVideos(for: rule, in: allMedia)
     }
 
     func moveVideos(ids: [String], serverAddress: String, sourceAlbumID: String, targetAlbumID: String, allServerAlbums: [RemoteAlbumInfo]) async {

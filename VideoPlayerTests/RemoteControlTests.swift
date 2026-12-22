@@ -56,7 +56,10 @@ struct RemoteControlTests {
         return next
       }
       // 応答を返し終えるまで，この要求の処理を持っておく（弱く持つと，先に消えて応答が返らない）。
-      DispatchQueue.global().asyncAfter(deadline: .now() + reply.delay) {
+      // URLProtocol の client へは，startLoading を呼ばれたスレッド（の run loop）から伝える決まり。
+      // 別のスレッドから伝えると，まれに応答が届かず，要求が時間切れになる（CI で落ちていた）。
+      let runLoop = CFRunLoopGetCurrent()
+      let deliver = {
         if reply.fails {
           self.client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
           return
@@ -65,6 +68,14 @@ struct RemoteControlTests {
         self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         self.client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
         self.client?.urlProtocolDidFinishLoading(self)
+      }
+      guard reply.delay > 0 else {
+        deliver()
+        return
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + reply.delay) {
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue, deliver)
+        CFRunLoopWakeUp(runLoop)
       }
     }
 
@@ -117,8 +128,11 @@ struct RemoteControlTests {
     StubMac.enqueue(host, "/remote/variant", StubMac.Reply(body: idleVariant))
   }
 
-  private func waitUntil(_ condition: () -> Bool) async {
-    for _ in 0..<200 where !condition() {
+  /// 条件がそろうまで待つ。回数ではなく時刻で区切る（CI の遅いシミュレーターでは，
+  /// 10 ms の待ちを 200 回くり返しても代わりの Mac の応答が届かないことがあったため）。
+  private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
   }

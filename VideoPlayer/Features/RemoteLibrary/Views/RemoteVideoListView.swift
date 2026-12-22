@@ -41,6 +41,8 @@ struct RemoteVideoListView: View {
     @State private var isPlayerMinimized: Bool = false
     @State private var photoToView: RemoteVideoInfo?
     @State private var videoForInfoSheet: RemoteVideoInfo?
+    /// メニュー「タグと星」で開くシートの対象（HR0101/ArkServer#121）。
+    @State private var videoForTagEditor: RemoteVideoInfo?
     
     @State private var gridColumnCount: Int = 3
     @State private var lastPlayedID: String?
@@ -103,6 +105,7 @@ struct RemoteVideoListView: View {
         switch albumID {
         case "HISTORY": return "再生履歴はありません。"
         case "FAVORITES": return "お気に入りに追加したメディアが\nここに表示されます。"
+        case _ where isSmartAlbum: return "条件に合うメディアはありません。"
         default: return "右上のアップロードボタンから\n動画や写真を追加してください。"
         }
     }
@@ -245,8 +248,11 @@ struct RemoteVideoListView: View {
                       Button(action: showShorts) { Label("ショート", systemImage: "flame.fill") }
                     } else {
                         Menu {
-                            Button("選択") { withArkAnimation { isSelectionMode = true } }
-                              .disabled(videos.isEmpty)
+                            // スマートアルバムの中身は規則で決まるので，選んで削除・移動はさせない。
+                            if !isSmartAlbum {
+                                Button("選択") { withArkAnimation { isSelectionMode = true } }
+                                  .disabled(videos.isEmpty)
+                            }
                             Button {
                                 withArkAnimation(ArkMotion.snappy) { isListViewMode.toggle() }
                             } label: {
@@ -385,6 +391,10 @@ struct RemoteVideoListView: View {
                 .id(request.id)
         }
         .sheet(item: $videoForInfoSheet) { video in VideoInfoSheetView(video: video, serverAddress: serverAddress, downloadManager: downloadManager) }
+        .sheet(item: $videoForTagEditor) { video in MediaTagEditorSheet(video: video) }
+        // スマートアルバムは，タグ・星・規則が変わったら絞り込み直す（全件はキャッシュから取るので軽い）。
+        // 画面全体を描き直さないよう，ここでは監視せず，変わる直前の知らせだけを受ける。
+        .onReceive(MediaMetadataManager.shared.objectWillChange) { _ in refetchIfSmartAlbum() }
         .task { 
             if let initial = initialVideoToPlay, albumID != "SHORTS" {
                 if initial.isPhoto { photoToView = initial }
@@ -610,6 +620,10 @@ struct RemoteVideoListView: View {
                     .padding(6).background(Color.black.opacity(0.5)).clipShape(Circle()).padding(8)
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            MediaRatingBadge(videoID: video.id)
+                .padding(6)
+        }
         .contentShape(Rectangle())
         .onTapGesture { handleVideoTap(video) }
         .contextMenu { videoContextMenu(video) }
@@ -647,6 +661,8 @@ struct RemoteVideoListView: View {
                 Label(video.isPhoto ? "写真" : "動画", systemImage: video.isPhoto ? "photo" : "film")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(Color.appTextSecondary)
+
+                MediaMetadataLine(videoID: video.id)
             }
             Spacer()
 
@@ -753,6 +769,7 @@ struct RemoteVideoListView: View {
             .disabled(macPlayback.isOpening)
         }
         Button { videoForInfoSheet = video } label: { Label("詳細情報", systemImage: "info.circle") }
+        Button { videoForTagEditor = video } label: { Label("タグと星", systemImage: "tag") }
         Button {
             favorites.toggle(video.id)
             if albumID == "FAVORITES" { Task { await fetchVideosFromServer() } }
@@ -767,7 +784,7 @@ struct RemoteVideoListView: View {
                 favorites.remove(video.id)
                 Task { await fetchVideosFromServer() }
             } label: { Label("お気に入りから削除", systemImage: "heart.slash") }
-        } else if serverName != "ALL VIDEOS" && serverName != "ALL PHOTOS" {
+        } else if serverName != "ALL VIDEOS" && serverName != "ALL PHOTOS" && !isSmartAlbum {
             if albumID == "HISTORY" {
                 Button(role: .destructive) {
                     PlaybackHistoryManager.shared.removeHistory(id: video.id)
@@ -813,7 +830,14 @@ struct RemoteVideoListView: View {
     }
     
     // MARK: - API Calls
-    private var isVirtualAlbum: Bool { albumID == "HISTORY" || albumID == "FAVORITES" || albumID == "SHORTS" || albumID == "HOME" || albumID == "SHORTS_FAVORITES" }
+    private var isVirtualAlbum: Bool { albumID == "HISTORY" || albumID == "FAVORITES" || albumID == "SHORTS" || albumID == "HOME" || albumID == "SHORTS_FAVORITES" || isSmartAlbum }
+    /// スマートアルバム（HR0101/ArkServer#121）。中身は規則で決まるので，「アルバムから外す」「削除」は出さない。
+    private var isSmartAlbum: Bool { SmartAlbumRule.ruleID(fromVirtualAlbumID: albumID) != nil }
+
+    private func refetchIfSmartAlbum() {
+        guard isSmartAlbum else { return }
+        Task { await viewModel.refilterSmartAlbum(albumID: albumID, serverAddress: serverAddress, allServerAlbums: allServerAlbums) }
+    }
     private var shouldHideNavigationBar: Bool { (videoToPlay != nil && !isPlayerMinimized) || albumID == "SHORTS" || albumID == "SHORTS_FAVORITES" }
     private var isPhotoSortContext: Bool {
         if let album = allServerAlbums.first(where: { $0.id == albumID }) {

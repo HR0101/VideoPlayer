@@ -1,27 +1,73 @@
 import Foundation
 
-private struct PlaybackSyncProgressEntry: Codable {
+struct PlaybackSyncProgressEntry: Codable {
   var t: Double
   var at: Double
 }
 
-private struct PlaybackSyncMarkEntry: Codable {
+struct PlaybackSyncMarkEntry: Codable {
   var on: Bool
   var at: Double
 }
 
-private struct PlaybackSyncShortMarkEntry: Codable {
+struct PlaybackSyncShortMarkEntry: Codable {
   var on: Bool
   var t: Double
   var at: Double
 }
 
-private struct PlaybackSyncHistoryEntry: Codable {
+struct PlaybackSyncHistoryEntry: Codable {
   var id: String
   var at: Double
 }
 
-private struct PlaybackSyncDocument: Codable {
+/// 動画ごとのタグ（HR0101/ArkServer#121）。外したときは空配列を新しい `at` で送る。
+struct PlaybackSyncTagEntry: Codable, Equatable {
+  var tags: [String]
+  var at: Double
+
+  init(tags: [String], at: Double) {
+    self.tags = SmartAlbumEvaluator.normalizeTags(tags)
+    self.at = at
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let rawTags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
+    tags = SmartAlbumEvaluator.normalizeTags(rawTags)
+    at = try container.decodeIfPresent(Double.self, forKey: .at) ?? 0
+  }
+}
+
+/// 動画ごとの星（0〜5．0 は「評価なし」．HR0101/ArkServer#121）。
+struct PlaybackSyncRatingEntry: Codable, Equatable {
+  var rating: Int
+  var at: Double
+
+  init(rating: Int, at: Double) {
+    self.rating = SmartAlbumEvaluator.clampRating(rating)
+    self.at = at
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let rawRating = try container.decodeIfPresent(Int.self, forKey: .rating) ?? 0
+    rating = SmartAlbumEvaluator.clampRating(rawRating)
+    at = try container.decodeIfPresent(Double.self, forKey: .at) ?? 0
+  }
+}
+
+/// 読めないスマートアルバム（新しい版で増えた条件など）が 1 つあっても，文書全体を読めなくしないための包み。
+private struct LenientSmartAlbumRule: Decodable {
+  let rule: SmartAlbumRule?
+
+  init(from decoder: Decoder) throws {
+    rule = try? SmartAlbumRule(from: decoder)
+  }
+}
+
+/// `/sync` の文書。どの項目も省略でき，無い項目は空として読む（古いサーバー・古い端末の文書も読める）。
+struct PlaybackSyncDocument: Codable {
   var schemaVersion = 1
   var updatedAt: Double = 0
   var progress: [String: PlaybackSyncProgressEntry] = [:]
@@ -29,6 +75,12 @@ private struct PlaybackSyncDocument: Codable {
   var history: [PlaybackSyncHistoryEntry] = []
   var historyRemoved: [String: Double] = [:]
   var shortsFavs: [String: PlaybackSyncShortMarkEntry] = [:]
+  /// 動画 ID ごとのタグ。
+  var tags: [String: PlaybackSyncTagEntry] = [:]
+  /// 動画 ID ごとの星。
+  var ratings: [String: PlaybackSyncRatingEntry] = [:]
+  /// スマートアルバム（キーは `rule.id.uuidString`）。消したものも `isDeleted` の印として残す。
+  var smartAlbums: [String: SmartAlbumRule] = [:]
 
   init() {}
 
@@ -56,6 +108,19 @@ private struct PlaybackSyncDocument: Codable {
       [String: PlaybackSyncShortMarkEntry].self,
       forKey: .shortsFavs
     ) ?? [:]
+    tags = try container.decodeIfPresent(
+      [String: PlaybackSyncTagEntry].self,
+      forKey: .tags
+    ) ?? [:]
+    ratings = try container.decodeIfPresent(
+      [String: PlaybackSyncRatingEntry].self,
+      forKey: .ratings
+    ) ?? [:]
+    let lenientRules = (try? container.decodeIfPresent(
+      [String: LenientSmartAlbumRule].self,
+      forKey: .smartAlbums
+    )) ?? nil
+    smartAlbums = lenientRules?.compactMapValues(\.rule) ?? [:]
   }
 }
 
@@ -122,7 +187,7 @@ final class PlaybackSyncService: ObservableObject {
       )
       guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
       let remote = try JSONDecoder().decode(PlaybackSyncDocument.self, from: data)
-      document = merge(document, remote)
+      document = Self.merge(document, remote, maxHistoryCount: maxHistoryCount)
       applyDocument()
       persistDocument()
       await pushNow()
@@ -200,6 +265,65 @@ final class PlaybackSyncService: ObservableObject {
     markDirty()
   }
 
+  // MARK: - タグ・星・スマートアルバム（HR0101/ArkServer#121）
+
+  /// 動画に付いているタグ（無ければ空）。
+  func tags(videoID: String) -> [String] {
+    document.tags[videoID]?.tags ?? []
+  }
+
+  /// 動画の星（0 は「評価なし」）。
+  func rating(videoID: String) -> Int {
+    document.ratings[videoID]?.rating ?? 0
+  }
+
+  /// 消していないスマートアルバム（名前順）。
+  var activeSmartAlbums: [SmartAlbumRule] {
+    document.smartAlbums.values
+      .filter { !$0.isDeleted }
+      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  /// 画面用に，タグと星が付いている動画だけを取り出したもの。
+  var tagsByVideoID: [String: [String]] {
+    document.tags.compactMapValues { $0.tags.isEmpty ? nil : $0.tags }
+  }
+
+  var ratingsByVideoID: [String: Int] {
+    document.ratings.compactMapValues { $0.rating > 0 ? $0.rating : nil }
+  }
+
+  /// タグを付け直す。空配列は「すべて外した」として送る（サーバーの古いタグが戻らないように）。
+  func setTags(videoID: String, tags: [String]) {
+    document.tags[videoID] = PlaybackSyncTagEntry(tags: tags, at: Self.nowMilliseconds)
+    markDirty()
+  }
+
+  /// 星を付ける。0 は「評価なし」として送る。
+  func setRating(videoID: String, rating: Int) {
+    document.ratings[videoID] = PlaybackSyncRatingEntry(rating: rating, at: Self.nowMilliseconds)
+    markDirty()
+  }
+
+  /// スマートアルバムを作る・書き換える。時刻はここで付け直す。
+  func upsertSmartAlbum(_ rule: SmartAlbumRule) {
+    var stamped = rule
+    stamped.updatedAt = Self.nowMilliseconds
+    stamped.isDeleted = false
+    document.smartAlbums[stamped.id.uuidString] = stamped
+    markDirty()
+  }
+
+  /// スマートアルバムを消す。ほかの端末の古い定義で戻らないよう，消した印を残して送る。
+  func deleteSmartAlbum(id: UUID) {
+    let key = id.uuidString
+    guard var existing = document.smartAlbums[key], !existing.isDeleted else { return }
+    existing.isDeleted = true
+    existing.updatedAt = Self.nowMilliseconds
+    document.smartAlbums[key] = existing
+    markDirty()
+  }
+
   private func markDirty() {
     generation += 1
     setPending(true)
@@ -224,7 +348,7 @@ final class PlaybackSyncService: ObservableObject {
       let (data, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
       let remote = try JSONDecoder().decode(PlaybackSyncDocument.self, from: data)
-      document = merge(document, remote)
+      document = Self.merge(document, remote, maxHistoryCount: maxHistoryCount)
       applyDocument()
       persistDocument()
       if generation != sentGeneration {
@@ -237,9 +361,11 @@ final class PlaybackSyncService: ObservableObject {
     }
   }
 
-  private func merge(
+  /// 端末の文書とサーバーの文書を，項目ごとに `at` の新しい方を残してまとめる（同じ時刻なら端末側を残す）。
+  nonisolated static func merge(
     _ local: PlaybackSyncDocument,
-    _ remote: PlaybackSyncDocument
+    _ remote: PlaybackSyncDocument,
+    maxHistoryCount: Int = 200
   ) -> PlaybackSyncDocument {
     var result = local
     result.updatedAt = max(local.updatedAt, remote.updatedAt)
@@ -252,6 +378,17 @@ final class PlaybackSyncService: ObservableObject {
     }
     for (id, entry) in remote.shortsFavs where entry.at > (result.shortsFavs[id]?.at ?? -1) {
       result.shortsFavs[id] = entry
+    }
+    for (id, entry) in remote.tags where entry.at > (result.tags[id]?.at ?? -1) {
+      result.tags[id] = entry
+    }
+    for (id, entry) in remote.ratings where entry.at > (result.ratings[id]?.at ?? -1) {
+      result.ratings[id] = entry
+    }
+    for (id, rule) in remote.smartAlbums
+      where rule.updatedAt > (result.smartAlbums[id]?.updatedAt ?? -1)
+    {
+      result.smartAlbums[id] = rule
     }
     for (id, removedAt) in remote.historyRemoved
       where removedAt > (result.historyRemoved[id] ?? -1)
@@ -299,6 +436,7 @@ final class PlaybackSyncService: ObservableObject {
     PlaybackHistoryManager.shared.replaceFromSync(historyIDs)
     FavoritesManager.shared.replaceFromSync(favoriteIDs)
     ShortsFavoritesManager.shared.replaceFromSync(clips)
+    MediaMetadataManager.shared.reloadFromSync()
   }
 
   private func persistDocument() {

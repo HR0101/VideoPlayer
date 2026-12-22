@@ -61,6 +61,7 @@ enum RemoteControlService {
   static func open(
     videoID: String,
     albumID: String?,
+    startSeconds: Double? = nil,
     serverAddress: String,
     session: URLSession = .shared
   ) async throws {
@@ -70,7 +71,7 @@ enum RemoteControlService {
       method: "POST"
     )
     request.httpBody = try JSONEncoder().encode(
-      RemotePlaybackOpenCommand(videoID: videoID, albumID: albumID)
+      RemotePlaybackOpenCommand(videoID: videoID, albumID: albumID, startSeconds: startSeconds)
     )
     _ = try await execute(request, session: session)
   }

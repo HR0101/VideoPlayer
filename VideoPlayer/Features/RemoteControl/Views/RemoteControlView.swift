@@ -210,6 +210,7 @@ struct RemoteControlView: View {
       timelineControl
       transportControls
       volumeControl
+      CompanionEntryLink(serverAddress: serverAddress)
       closeButton
     }
   }

@@ -47,4 +47,6 @@ struct RemoteControlCommand: Codable, Sendable {
 struct RemotePlaybackOpenCommand: Codable, Sendable {
   let videoID: String
   let albumID: String?
+  /// この位置（秒）から始める。省くと Mac は前回の続きから始める（手元で観ていた続きを渡す：HR0101/ArkServer#153）。
+  var startSeconds: Double? = nil
 }

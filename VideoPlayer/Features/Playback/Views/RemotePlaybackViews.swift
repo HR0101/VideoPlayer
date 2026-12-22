@@ -45,6 +45,9 @@ struct DraggablePlayerView: View {
 
     @EnvironmentObject var appSettings: AppSettings
     @EnvironmentObject var navState: AppNavigationState
+    @EnvironmentObject var remoteControlViewModel: RemoteControlViewModel
+    /// 「Macで続きを再生」の送信と失敗の表示（HR0101/ArkServer#153）。
+    @StateObject private var macPlayback = MacPlaybackController()
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     private let accentGlowColor = Color.appGold
 
@@ -122,6 +125,9 @@ struct DraggablePlayerView: View {
             playerManager.shutdown()
         }
         .persistentSystemOverlays(.hidden)
+        .macPlaybackFeedback(macPlayback) { failure in
+            Task { await macPlayback.retry(failure, remote: remoteControlViewModel, onOpened: handOffToMac) }
+        }
     }
 
     private func closePlayer() {
@@ -565,6 +571,9 @@ struct DraggablePlayerView: View {
             Menu {
                 Button(action: { changeQuality("original") }) { if selectedQuality == "original" { Label("オリジナル", systemImage: "checkmark") } else { Text("オリジナル") } }
                 Button(action: { changeQuality("1080p") }) { if selectedQuality == "1080p" { Label("1080p (軽量・変換)", systemImage: "checkmark") } else { Text("1080p (軽量・変換)") } }
+                Divider()
+                Button(action: tossToMac) { Label("Macで続きを再生", systemImage: "display.and.arrow.down") }
+                    .disabled(macPlayback.isOpening)
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
@@ -875,6 +884,34 @@ struct DraggablePlayerView: View {
         favorites.toggle(videos[currentIndex].id)
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
+    }
+
+    /// 手元で観ている位置から，Mac で続きを再生する（HR0101/ArkServer#153）。
+    private func tossToMac() {
+        guard videos.indices.contains(currentIndex) else { return }
+        let video = videos[currentIndex]
+        let position = playerManager.currentTime
+        Task {
+            await macPlayback.play(
+                videoID: video.id,
+                albumID: nil,
+                startSeconds: position.isFinite && position > 0 ? position : nil,
+                serverAddress: serverAddress,
+                remote: remoteControlViewModel,
+                onOpened: handOffToMac
+            )
+        }
+    }
+
+    /// Mac で開けたら，手元は止めて小さくし，リモコンを出す（二重に鳴らさない）。
+    private func handOffToMac() {
+        playerManager.player.pause()
+        saveCurrentProgress()
+        Haptics.medium()
+        // ショートから開いた画面は全画面の上にあり，リモコンのシートを重ねられないので止めるだけにする
+        guard !isPresentedFromShorts else { return }
+        isMinimized = true
+        navState.isShowingRemote = true
     }
 
     private func saveCurrentProgress() {

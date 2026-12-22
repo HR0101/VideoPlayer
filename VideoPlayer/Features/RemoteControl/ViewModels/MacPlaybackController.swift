@@ -9,6 +9,7 @@ final class MacPlaybackController: ObservableObject {
     let id = UUID()
     let videoID: String
     let albumID: String?
+    var startSeconds: Double? = nil
     let serverAddress: String
     let reason: MacPlaybackFailure
   }
@@ -21,6 +22,7 @@ final class MacPlaybackController: ObservableObject {
   func play(
     videoID: String,
     albumID: String?,
+    startSeconds: Double? = nil,
     serverAddress: String,
     remote: RemoteControlViewModel,
     onOpened: () -> Void
@@ -30,20 +32,26 @@ final class MacPlaybackController: ObservableObject {
     defer { isOpening = false }
     failure = nil
 
-    switch await remote.openOnMac(videoID: videoID, albumID: albumID, serverAddress: serverAddress) {
+    switch await remote.openOnMac(
+      videoID: videoID, albumID: albumID, startSeconds: startSeconds, serverAddress: serverAddress
+    ) {
     case .opened:
       onOpened()
     case .busy:
       break
     case .failed(let reason):
-      failure = Failure(videoID: videoID, albumID: albumID, serverAddress: serverAddress, reason: reason)
+      failure = Failure(
+        videoID: videoID, albumID: albumID, startSeconds: startSeconds,
+        serverAddress: serverAddress, reason: reason
+      )
     }
   }
 
   /// 失敗した動画を，同じ中身で送り直す。
   func retry(_ last: Failure, remote: RemoteControlViewModel, onOpened: () -> Void) async {
     await play(
-      videoID: last.videoID, albumID: last.albumID, serverAddress: last.serverAddress,
+      videoID: last.videoID, albumID: last.albumID, startSeconds: last.startSeconds,
+      serverAddress: last.serverAddress,
       remote: remote, onOpened: onOpened
     )
   }

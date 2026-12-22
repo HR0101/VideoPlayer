@@ -56,7 +56,10 @@ struct RemoteControlTests {
         return next
       }
       // 応答を返し終えるまで，この要求の処理を持っておく（弱く持つと，先に消えて応答が返らない）。
-      DispatchQueue.global().asyncAfter(deadline: .now() + reply.delay) {
+      // URLProtocol の client へは，startLoading を呼ばれたスレッド（の run loop）から伝える決まり。
+      // 別のスレッドから伝えると，まれに応答が届かず，要求が時間切れになる（CI で落ちていた）。
+      let runLoop = CFRunLoopGetCurrent()
+      let deliver = {
         if reply.fails {
           self.client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
           return
@@ -65,6 +68,14 @@ struct RemoteControlTests {
         self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         self.client?.urlProtocol(self, didLoad: Data(reply.body.utf8))
         self.client?.urlProtocolDidFinishLoading(self)
+      }
+      guard reply.delay > 0 else {
+        deliver()
+        return
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + reply.delay) {
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue, deliver)
+        CFRunLoopWakeUp(runLoop)
       }
     }
 

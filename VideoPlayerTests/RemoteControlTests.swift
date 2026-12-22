@@ -117,8 +117,11 @@ struct RemoteControlTests {
     StubMac.enqueue(host, "/remote/variant", StubMac.Reply(body: idleVariant))
   }
 
-  private func waitUntil(_ condition: () -> Bool) async {
-    for _ in 0..<200 where !condition() {
+  /// 条件がそろうまで待つ。回数ではなく時刻で区切る（CI の遅いシミュレーターでは，
+  /// 10 ms の待ちを 200 回くり返しても代わりの Mac の応答が届かないことがあったため）。
+  private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline {
       try? await Task.sleep(nanoseconds: 10_000_000)
     }
   }

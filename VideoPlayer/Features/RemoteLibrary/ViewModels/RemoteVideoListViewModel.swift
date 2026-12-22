@@ -180,14 +180,6 @@ final class RemoteVideoListViewModel: ObservableObject {
         await fetchVideos(serverAddress: serverAddress, albumID: albumID, allServerAlbums: allServerAlbums)
     }
 
-    func uploadMedia(items: [PickedMediaItem], serverAddress: String, albumID: String, allServerAlbums: [RemoteAlbumInfo]) async {
-        for item in items {
-            _ = try? await ServerAPI.uploadMedia(serverAddress: serverAddress, fileURL: item.tempURL, albumID: albumID)
-        }
-        Self.invalidateAllMediaCache()
-        await fetchVideos(serverAddress: serverAddress, albumID: albumID, allServerAlbums: allServerAlbums)
-    }
-
     private func loadMedia(_ url: URL, address: String) async throws -> Data {
       let (data, response) = try await URLSession.shared.data(for: ServerAuth.request(url, address: address))
       if (response as? HTTPURLResponse)?.statusCode == 401 {

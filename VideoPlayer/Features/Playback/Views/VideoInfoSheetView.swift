@@ -7,9 +7,9 @@ struct VideoInfoSheetView: View {
     let video: RemoteVideoInfo
     let serverAddress: String
     @Environment(\.dismiss) var dismiss
-    var downloadManager: DownloadManager?
+    var downloadManager: TransferCenter?
 
-    init(video: RemoteVideoInfo, serverAddress: String, downloadManager: DownloadManager? = nil) {
+    init(video: RemoteVideoInfo, serverAddress: String, downloadManager: TransferCenter? = nil) {
         self.video = video
         self.serverAddress = serverAddress
         self.downloadManager = downloadManager
@@ -30,10 +30,17 @@ struct VideoInfoSheetView: View {
                             .strokeBorder(AppTheme.cardStroke, lineWidth: 0.5)
                     )
 
-                    Button(action: startDownload) {
+                    // 動画は，写真アプリか，このアプリの中かを選ぶ（写真はいつも写真アプリ）。
+                    Button { startDownload(to: .photos) } label: {
                         Label("写真アプリに保存", systemImage: "square.and.arrow.down")
                     }
                     .buttonStyle(AppPrimaryButtonStyle(fullWidth: true))
+                    if !video.isPhoto && video.duration > 0 {
+                        Button { startDownload(to: .app) } label: {
+                            Label("このアプリに保存", systemImage: "iphone.and.arrow.forward")
+                        }
+                        .buttonStyle(AppPrimaryButtonStyle(fullWidth: true))
+                    }
 
                     // 情報は平らなカードに、小さな見出しと値だけを並べる（色や半透明は使わない）。
                     VStack(alignment: .leading, spacing: 14) {
@@ -79,9 +86,12 @@ struct VideoInfoSheetView: View {
         Rectangle().fill(Color.appSeparator).frame(height: 0.5)
     }
 
-    private func startDownload() {
+    private func startDownload(to destination: TransferJob.Destination) {
         guard let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)") else { return }
-        downloadManager?.startDownload(url: url, serverAddress: serverAddress, filename: video.filename, isPhoto: video.duration == 0)
+        downloadManager?.startDownload(
+            url: url, serverAddress: serverAddress, filename: video.filename,
+            isPhoto: video.isPhoto || video.duration == 0, destination: destination
+        )
         dismiss()
     }
 

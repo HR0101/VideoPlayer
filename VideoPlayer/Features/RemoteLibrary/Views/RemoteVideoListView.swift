@@ -78,7 +78,6 @@ struct RemoteVideoListView: View {
     @StateObject private var macPlayback = MacPlaybackController()
     @State private var showPhotoPicker = false
     @State private var showDocumentPicker = false
-    @State private var isUploading = false
     @State private var itemsPendingDeletion: [PickedMediaItem] = []
     @State private var showDeletePrompt = false
     @State private var showDeleteConfirmation = false
@@ -87,7 +86,7 @@ struct RemoteVideoListView: View {
     @State private var showAlbumNav = false
     @State private var selectedAlbumIDForNav: String?
     
-    @EnvironmentObject var downloadManager: DownloadManager
+    @EnvironmentObject var downloadManager: TransferCenter
     @ObservedObject private var favorites = FavoritesManager.shared
 
     // コントロール表示用の状態はDraggablePlayerViewに移動しました
@@ -166,21 +165,6 @@ struct RemoteVideoListView: View {
                     }
                     Spacer()
                   }.padding()
-                }
-                if isUploading {
-                    ZStack {
-                        Color.black.opacity(0.6).ignoresSafeArea()
-                        VStack(spacing: 24) {
-                            ZStack {
-                                Circle().stroke(Color.white.opacity(0.2), lineWidth: 4).frame(width: 56, height: 56)
-                                ProgressView().scaleEffect(1.4).tint(accentGlowColor)
-                            }
-                            Text("サーバーへアップロード中…").foregroundColor(.primary).font(.headline.weight(.medium)).tracking(1.0)
-                        }
-                        .padding(40)
-                        .glassCard(cornerRadius: 28)
-                    }
-                    .transition(.opacity)
                 }
                 
                 if isSelectionMode {
@@ -331,6 +315,9 @@ struct RemoteVideoListView: View {
             )
         }
         .fullScreenCover(isPresented: $showSwipeSort) { swipeSortView }
+        .reloadAfterUploads(to: albumID, center: downloadManager) {
+            Task { await fetchVideosFromServer(forceRefresh: true) }
+        }
         .macPlaybackFeedback(macPlayback) { failure in
             Task {
                 await macPlayback.retry(failure, remote: remoteControlViewModel, onOpened: openRemote)
@@ -728,6 +715,29 @@ struct RemoteVideoListView: View {
         }
     }
 
+    /// 保存。動画は，写真アプリか，このアプリの中かを選ぶ（写真はいつも写真アプリ）。
+    @ViewBuilder
+    private func saveMenu(_ video: RemoteVideoInfo) -> some View {
+        if video.isPhoto || video.duration == 0 {
+            Button { save(video, to: .photos) } label: { Label("写真アプリに保存", systemImage: "square.and.arrow.down") }
+        } else {
+            Menu {
+                Button { save(video, to: .photos) } label: { Label("写真アプリに保存", systemImage: "photo.on.rectangle") }
+                Button { save(video, to: .app) } label: { Label("このアプリに保存", systemImage: "iphone.and.arrow.forward") }
+            } label: {
+                Label("保存", systemImage: "square.and.arrow.down")
+            }
+        }
+    }
+
+    private func save(_ video: RemoteVideoInfo, to destination: TransferJob.Destination) {
+        guard let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)") else { return }
+        downloadManager.startDownload(
+            url: url, serverAddress: serverAddress, filename: video.filename,
+            isPhoto: video.isPhoto || video.duration == 0, destination: destination
+        )
+    }
+
     private func isShortVideo(_ video: RemoteVideoInfo) -> Bool {
         !video.isPhoto && video.duration > 0 && video.duration <= shortsMaxDuration
     }
@@ -750,7 +760,7 @@ struct RemoteVideoListView: View {
             let fav = favorites.isFavorite(video.id)
             Label(fav ? "お気に入りから削除" : "お気に入りに追加", systemImage: fav ? "heart.slash" : "heart")
         }
-        Button { if let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)") { downloadManager.startDownload(url: url, serverAddress: serverAddress, filename: video.filename, isPhoto: video.duration == 0) } } label: { Label("保存", systemImage: "square.and.arrow.down") }
+        saveMenu(video)
 
         if albumID == "FAVORITES" {
             Button(role: .destructive) {
@@ -897,14 +907,19 @@ struct RemoteVideoListView: View {
         }
     }
     
+    /// 選んだものを Mac へ送る。送るのは裏で続き（アプリを閉じても続く），進み具合は画面の下に出る。
+    /// この回が全部終わったら，送れたものだけについて，元のファイルを消すか尋ねる。
     private func handlePickedMedia(items: [PickedMediaItem]) {
-        isUploading = true
         Task {
-            await viewModel.uploadMedia(items: items, serverAddress: serverAddress, albumID: albumID, allServerAlbums: allServerAlbums)
-            isUploading = false
-            
-            itemsPendingDeletion = items
-            showDeletePrompt = true
+            await downloadManager.enqueueUploads(
+                items.map { (url: $0.tempURL, filename: $0.originalFilename) },
+                serverAddress: serverAddress,
+                albumID: albumID
+            ) { finished in
+                let sent = Set(finished.map(\.filename))
+                itemsPendingDeletion = items.filter { sent.contains($0.originalFilename) }
+                if !itemsPendingDeletion.isEmpty { showDeletePrompt = true }
+            }
         }
     }
     

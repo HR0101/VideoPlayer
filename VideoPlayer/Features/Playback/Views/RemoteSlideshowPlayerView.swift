@@ -66,7 +66,7 @@ private struct ShortsControls<Model: ShortsPlayback>: ViewModifier {
   @ObservedObject var model: Model
   let albums: [RemoteAlbumInfo]
   @ObservedObject private var likes = ShortsFavoritesManager.shared
-  @EnvironmentObject private var downloads: DownloadManager
+  @EnvironmentObject private var downloads: TransferCenter
   @EnvironmentObject private var navigation: AppNavigationState
   @Environment(\.dismiss) private var dismiss
   @State private var details: RemoteVideoInfo?
@@ -114,12 +114,10 @@ private struct ShortsControls<Model: ShortsPlayback>: ViewModifier {
     let duration = max(0, min(model.clipDuration, video.duration - model.clipStartTime))
     return VStack(spacing: 0) {
       HStack(alignment: .bottom, spacing: 16) {
+        // タイトルと日付は出さない（「詳細」を押したときだけ見る）。
         VStack(alignment: .leading, spacing: 6) {
-          Text(video.filename.cleanVideoTitle)
-            .font(.headline).lineLimit(2).shadow(radius: 3)
-          Text(video.importDate, style: .date).font(.caption).foregroundStyle(.white.opacity(0.85))
           Text("\((model.progress * duration).mediaDurationText) / \(duration.mediaDurationText)")
-            .font(.caption.weight(.medium)).monospacedDigit()
+            .font(.caption.weight(.medium)).monospacedDigit().shadow(radius: 3)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .allowsHitTesting(false)
@@ -184,11 +182,7 @@ struct RemoteShortsPlayerView: View {
     @StateObject private var model: RemoteShortsViewModel
     @EnvironmentObject var appSettings: AppSettings
     @EnvironmentObject var navState: AppNavigationState
-    
-    @State private var pageDragOffset: CGFloat = 0
-    @State private var isPageTransitioning = false
-    @State private var transitionCoverVideo: RemoteVideoInfo?
-    
+
     let videos: [RemoteVideoInfo]
     let allServerAlbums: [RemoteAlbumInfo]
     let initialVideoToPlay: RemoteVideoInfo?
@@ -211,42 +205,26 @@ struct RemoteShortsPlayerView: View {
             if model.currentVideo == nil {
                 ProgressView().tint(.white)
             } else {
-                GeometryReader { geo in
-                    ZStack {
-                        shortsAdjacentPreviewPages(pageHeight: geo.size.height)
-                        currentShortsPage
-                            .offset(y: pageDragOffset)
-                        if let transitionCoverVideo {
-                            ShortsPreviewPage(video: transitionCoverVideo, serverAddress: model.serverAddress)
-                                .allowsHitTesting(false)
-                                .transition(.opacity)
-                        }
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
+                // 縦にめくる（前後の 1 枚を先に置き，指の速さを引き継いでめくる）。
+                ShortsPagingContainer(
+                    previous: model.previousPreviewVideo,
+                    current: model.currentVideo,
+                    next: model.nextPreviewVideo,
+                    serverAddress: model.serverAddress,
+                    fillsScreen: appSettings.shortsVideoFillScale >= 1,
+                    isLoading: model.isLoading,
+                    isScrubbing: model.isScrubbing,
+                    onNext: { model.next() },
+                    onPrevious: { model.previous() }
+                ) {
+                    currentShortsPage
                 }
-                .ignoresSafeArea()
             }
         }
-        // Vertical swipe to change video
-        .gesture(
-            DragGesture()
-                .onChanged { value in
-                    updatePageDrag(value)
-                }
-                .onEnded { value in
-                    finishPageDrag(value)
-                }
-        )
         .modifier(ShortsControls(model: model, albums: allServerAlbums))
         .toolbar(model.isPlaying ? .hidden : .visible, for: .tabBar)
         .onChange(of: model.isPlaying) { _, isPlaying in
             onPlayStateChanged?(isPlaying)
-        }
-        .onChange(of: model.isLoading) { _, isLoading in
-            if !isLoading {
-                hideTransitionCoverSoon()
-            }
         }
         .onChange(of: videos) { _, newVideos in
             model.updateVideos(newVideos)
@@ -268,93 +246,14 @@ struct RemoteShortsPlayerView: View {
           }
         }
           .contentShape(Rectangle())
-          .holdForDoubleSpeed(player: model.player) { if !isPageTransitioning { model.togglePlay() } }
+          .holdForDoubleSpeed(player: model.player) { model.togglePlay() }
         if model.isLoading, let video = model.currentVideo {
-          ShortsPreviewPage(video: video, serverAddress: model.serverAddress)
+          ShortsPreviewPage(video: video, serverAddress: model.serverAddress, fillsScreen: appSettings.shortsVideoFillScale >= 1)
             .allowsHitTesting(false)
         } else if !model.isPlaying {
           Image(systemName: "play.fill").font(.largeTitle).foregroundStyle(.white).allowsHitTesting(false)
         }
       }
-    }
-
-    @ViewBuilder
-    private func shortsAdjacentPreviewPages(pageHeight: CGFloat) -> some View {
-        if pageDragOffset > 0, let previous = model.previousPreviewVideo {
-            ShortsPreviewPage(video: previous, serverAddress: model.serverAddress)
-                .offset(y: pageDragOffset - pageHeight)
-        }
-        if pageDragOffset < 0, let next = model.nextPreviewVideo {
-            ShortsPreviewPage(video: next, serverAddress: model.serverAddress)
-                .offset(y: pageDragOffset + pageHeight)
-        }
-    }
-
-    private func updatePageDrag(_ value: DragGesture.Value) {
-        guard !model.isScrubbing, !isPageTransitioning else { return }
-        guard abs(value.translation.height) > abs(value.translation.width) else { return }
-        pageDragOffset = value.translation.height
-    }
-
-    private func finishPageDrag(_ value: DragGesture.Value) {
-        guard !model.isScrubbing, !isPageTransitioning else {
-            resetPageDrag()
-            return
-        }
-        let threshold: CGFloat = 70
-        let predictedHeight = value.predictedEndTranslation.height
-        let predictedWidth = value.predictedEndTranslation.width
-        guard abs(predictedHeight) > abs(predictedWidth) else {
-            resetPageDrag()
-            return
-        }
-        if predictedHeight < -threshold {
-            completePageTransition(toNext: true)
-        } else if predictedHeight > threshold {
-            completePageTransition(toNext: false)
-        } else {
-            resetPageDrag()
-        }
-    }
-
-    private func completePageTransition(toNext: Bool) {
-        isPageTransitioning = true
-        let target = toNext ? -UIScreen.main.bounds.height : UIScreen.main.bounds.height
-        withArkAnimation(ArkMotion.snappy) {
-            pageDragOffset = target
-        }
-        let coverVideo = toNext ? model.nextPreviewVideo : model.previousPreviewVideo
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-            transitionCoverVideo = coverVideo
-            if toNext {
-                model.next()
-            } else {
-                model.previous()
-            }
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                pageDragOffset = 0
-            }
-            isPageTransitioning = false
-            hideTransitionCoverSoon()
-        }
-    }
-
-    private func resetPageDrag() {
-        withArkAnimation(ArkMotion.snappy) {
-            pageDragOffset = 0
-        }
-    }
-
-    private func hideTransitionCoverSoon() {
-        guard transitionCoverVideo != nil else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            guard !model.isLoading else { return }
-            withArkAnimation(ArkMotion.standard) {
-                transitionCoverVideo = nil
-            }
-        }
     }
 }
 
@@ -363,12 +262,9 @@ struct RemoteShortsPlayerView: View {
 struct RemoteShortsFavoritesPlayerView: View {
     @StateObject private var model: RemoteShortsFavoritesViewModel
     @EnvironmentObject var appSettings: AppSettings
-    
+
     @ObservedObject private var shortsFavorites = ShortsFavoritesManager.shared
-    @State private var pageDragOffset: CGFloat = 0
-    @State private var isPageTransitioning = false
-    @State private var transitionCoverVideo: RemoteVideoInfo?
-    
+
     let allServerAlbums: [RemoteAlbumInfo]
     var onPlayStateChanged: ((Bool) -> Void)?
 
@@ -396,42 +292,25 @@ struct RemoteShortsFavoritesPlayerView: View {
                     ProgressView().tint(.white)
                 }
             } else {
-                GeometryReader { geo in
-                    ZStack {
-                        shortsAdjacentPreviewPages(pageHeight: geo.size.height)
-                        currentFavoriteShortsPage
-                            .offset(y: pageDragOffset)
-                        if let transitionCoverVideo {
-                            ShortsPreviewPage(video: transitionCoverVideo, serverAddress: model.serverAddress)
-                                .allowsHitTesting(false)
-                                .transition(.opacity)
-                        }
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
+                ShortsPagingContainer(
+                    previous: model.previousPreviewVideo,
+                    current: model.currentVideo,
+                    next: model.nextPreviewVideo,
+                    serverAddress: model.serverAddress,
+                    fillsScreen: appSettings.shortsVideoFillScale >= 1,
+                    isLoading: model.isLoading,
+                    isScrubbing: model.isScrubbing,
+                    onNext: { model.next() },
+                    onPrevious: { model.previous() }
+                ) {
+                    currentFavoriteShortsPage
                 }
-                .ignoresSafeArea()
             }
         }
-        // Vertical swipe to change video
-        .gesture(
-            DragGesture()
-                .onChanged { value in
-                    updatePageDrag(value)
-                }
-                .onEnded { value in
-                    finishPageDrag(value)
-                }
-        )
         .modifier(ShortsControls(model: model, albums: allServerAlbums))
         .toolbar(model.isPlaying ? .hidden : .visible, for: .tabBar)
         .onChange(of: model.isPlaying) { _, isPlaying in
             onPlayStateChanged?(isPlaying)
-        }
-        .onChange(of: model.isLoading) { _, isLoading in
-            if !isLoading {
-                hideTransitionCoverSoon()
-            }
         }
     }
 
@@ -439,157 +318,17 @@ struct RemoteShortsFavoritesPlayerView: View {
         ZStack {
             SmartVideoPanView(player: model.player, videoSize: model.videoSize, scaleParam: appSettings.shortsVideoFillScale)
                 .ignoresSafeArea()
-                .holdForDoubleSpeed(player: model.player) {
-                    guard !isPageTransitioning else { return }
-                    model.togglePlay()
-                }
-            
-            if model.isLoading {
-                ProgressView().tint(.white).scaleEffect(1.5)
-            }
-            
-            if !model.isPlaying {
+                .holdForDoubleSpeed(player: model.player) { model.togglePlay() }
+
+            // 読み込み中は，切り出した位置から動き出すまでサムネイルで覆う（元の動画の最初の画面を見せない）。
+            if model.isLoading, let video = model.currentVideo {
+                ShortsPreviewPage(video: video, serverAddress: model.serverAddress, fillsScreen: appSettings.shortsVideoFillScale >= 1)
+                    .allowsHitTesting(false)
+            } else if !model.isPlaying {
                 Image(systemName: "play.fill")
                     .font(.system(size: 60))
                     .foregroundColor(.white.opacity(0.8))
                     .allowsHitTesting(false)
-            }
-
-        }
-    }
-
-    @ViewBuilder
-    private func shortsAdjacentPreviewPages(pageHeight: CGFloat) -> some View {
-        if pageDragOffset > 0, let previous = model.previousPreviewVideo {
-            ShortsPreviewPage(video: previous, serverAddress: model.serverAddress)
-                .offset(y: pageDragOffset - pageHeight)
-        }
-        if pageDragOffset < 0, let next = model.nextPreviewVideo {
-            ShortsPreviewPage(video: next, serverAddress: model.serverAddress)
-                .offset(y: pageDragOffset + pageHeight)
-        }
-    }
-
-    private func updatePageDrag(_ value: DragGesture.Value) {
-        guard !model.isScrubbing, !isPageTransitioning else { return }
-        guard abs(value.translation.height) > abs(value.translation.width) else { return }
-        pageDragOffset = value.translation.height
-    }
-
-    private func finishPageDrag(_ value: DragGesture.Value) {
-        guard !model.isScrubbing, !isPageTransitioning else {
-            resetPageDrag()
-            return
-        }
-        let threshold: CGFloat = 70
-        let predictedHeight = value.predictedEndTranslation.height
-        let predictedWidth = value.predictedEndTranslation.width
-        guard abs(predictedHeight) > abs(predictedWidth) else {
-            resetPageDrag()
-            return
-        }
-        if predictedHeight < -threshold {
-            completePageTransition(toNext: true)
-        } else if predictedHeight > threshold {
-            completePageTransition(toNext: false)
-        } else {
-            resetPageDrag()
-        }
-    }
-
-    private func completePageTransition(toNext: Bool) {
-        isPageTransitioning = true
-        let target = toNext ? -UIScreen.main.bounds.height : UIScreen.main.bounds.height
-        withArkAnimation(ArkMotion.snappy) {
-            pageDragOffset = target
-        }
-        let coverVideo = toNext ? model.nextPreviewVideo : model.previousPreviewVideo
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-            transitionCoverVideo = coverVideo
-            if toNext {
-                model.next()
-            } else {
-                model.previous()
-            }
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                pageDragOffset = 0
-            }
-            isPageTransitioning = false
-            hideTransitionCoverSoon()
-        }
-    }
-
-    private func resetPageDrag() {
-        withArkAnimation(ArkMotion.snappy) {
-            pageDragOffset = 0
-        }
-    }
-
-    private func hideTransitionCoverSoon() {
-        guard transitionCoverVideo != nil else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            guard !model.isLoading else { return }
-            withArkAnimation(ArkMotion.standard) {
-                transitionCoverVideo = nil
-            }
-        }
-    }
-}
-
-struct ShortsPreviewPage: View {
-    let video: RemoteVideoInfo
-    let serverAddress: String
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            AsyncImage(url: ServerAuth.mediaURL(address: serverAddress, path: "/thumbnail/\(video.id)", query: [URLQueryItem(name: "original", value: "true")])) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .ignoresSafeArea()
-                case .failure:
-                    Image(systemName: "film")
-                        .font(.system(size: 60, weight: .light))
-                        .foregroundColor(.white.opacity(0.35))
-                default:
-                    ProgressView()
-                        .tint(.white)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-
-            LinearGradient(
-                colors: [.black.opacity(0.12), .black.opacity(0.72)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            VStack {
-                Spacer()
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(video.filename.cleanVideoTitle)
-                            .font(.headline)
-                            .foregroundColor(.white)
-                            .lineLimit(2)
-                            .shadow(radius: 2)
-                        Text(video.importDate, style: .date)
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.8))
-                            .shadow(radius: 2)
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 68)
             }
         }
     }

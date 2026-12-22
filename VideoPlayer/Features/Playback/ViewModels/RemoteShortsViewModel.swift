@@ -138,8 +138,12 @@ final class RemoteShortsViewModel: ObservableObject {
         playClip()
     }
 
+    /// 切り出した位置から動き出してから覆いを外すための見張り。
+    private let startGate = ShortsClipStartGate()
+
     func playClip(isRetry: Bool = false) {
         advanceTask?.cancel()
+        startGate.cancel()
         statusObserver?.invalidate()
         statusObserver = nil
         // 現在のクリップを読み込む間は先読みを止め、帯域を新しい動画に優先的に回す
@@ -236,16 +240,18 @@ final class RemoteShortsViewModel: ObservableObject {
 
                 self.clipRetry = 0
                 self.videoSize = observedItem.presentationSize
-                self.isLoading = false
 
                 // 現在の動画が再生可能になったので、次の動画の先読みを予約する（少し遅らせて開始し、現在の読み込みを優先）
                 self.schedulePreloadNext()
 
+                // 覆い（isLoading）は，切り出した位置から動き出すまで外さない（元の動画の最初の画面を見せない）。
                 self.player.seek(to: CMTime(seconds: self.clipStartTime, preferredTimescale: 600)) { _ in
                     DispatchQueue.main.async {
-                        if self.player.currentItem == observedItem {
-                            self.player.play()
-                            self.isPlaying = true
+                        guard self.player.currentItem == observedItem else { return }
+                        self.player.play()
+                        self.isPlaying = true
+                        self.startGate.reveal(after: self.player, startsFrom: self.player.currentTime()) {
+                            if self.player.currentItem == observedItem { self.isLoading = false }
                         }
                     }
                 }

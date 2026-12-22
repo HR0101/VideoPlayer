@@ -12,12 +12,17 @@ final class PlayerViewModel: ObservableObject {
     @Published var duration: Double = 0
 
     var onEnded: (() -> Void)?
+    /// HLS などに切り替えたあと，いま再生中のものが読めなくなったときに呼ぶ（呼び出し側がオリジナルへ戻す）．
+    var onCurrentItemFailed: (() -> Void)?
 
     private let serverAddress: String?
     private var cancellables = Set<AnyCancellable>()
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
     private var lastFastSeekTime = Date.distantPast
+    /// `switchSourceWhenReady` で待っている切り替え．ほかの切り替えが始まったら nil にして，待っている方を捨てる．
+    private var pendingSourceToken: UUID?
+    private var itemFailureObservation: AnyCancellable?
 
     init(videoURL: URL, serverAddress: String? = nil, startAt: Double = 0) {
         self.serverAddress = serverAddress
@@ -76,6 +81,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func changeQuality(to newURL: URL) {
+        pendingSourceToken = nil
+        itemFailureObservation = nil
         let currentTime = player.currentTime()
         let wasPlaying = isPlaying
 
@@ -101,6 +108,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func changeVideo(to newURL: URL, startAt: Double = 0) {
+        pendingSourceToken = nil
+        itemFailureObservation = nil
         playbackError = nil
         isReadyToPlay = false
         currentTime = 0
@@ -122,6 +131,66 @@ final class PlayerViewModel: ObservableObject {
                 playbackError = "動画を切り替えられませんでした．"
             }
         }
+    }
+
+    /// 新しいソース（HLS など）を裏で読み込み，再生できる状態になってから今の位置で差し替える．
+    /// 待っている間は今の再生を続けるので，間に合わない・失敗したときは何もせずにそのまま見続けられる．
+    /// - Parameter timeout: 再生できる状態になるのを待つ上限（秒）．
+    func switchSourceWhenReady(to newURL: URL, timeout: TimeInterval) async -> RemoteHLSPlayback.SwitchOutcome {
+        let token = UUID()
+        pendingSourceToken = token
+        let asset = ServerAuth.mediaAsset(url: newURL, address: serverAddress)
+        let item = AVPlayerItem(asset: asset)
+        // AVPlayerItem は AVPlayer につないだときだけ読み込みが進むので，音を消した別の AVPlayer で先に読ませる．
+        let preroll = AVPlayer(playerItem: item)
+        preroll.isMuted = true
+        let deadline = Date().addingTimeInterval(timeout)
+
+        while item.status == .unknown {
+            if Task.isCancelled || pendingSourceToken != token {
+                preroll.replaceCurrentItem(with: nil)
+                return .superseded
+            }
+            if Date() >= deadline {
+                preroll.replaceCurrentItem(with: nil)
+                if pendingSourceToken == token { pendingSourceToken = nil }
+                return .timedOut
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        // 1 つの AVPlayerItem は同時に 1 つの AVPlayer にしかつなげないので，先に外す．
+        preroll.replaceCurrentItem(with: nil)
+        guard !Task.isCancelled, pendingSourceToken == token else { return .superseded }
+        pendingSourceToken = nil
+        guard item.status == .readyToPlay else { return .failed }
+
+        let resumeTime = player.currentTime()
+        let wasPlaying = player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        player.replaceCurrentItem(with: item)
+        observeFailure(of: item)
+        await player.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        if wasPlaying { player.play() }
+        return .ready
+    }
+
+    /// 差し替えたものが途中で読めなくなったら `onCurrentItemFailed` を呼ぶ．
+    private func observeFailure(of item: AVPlayerItem) {
+        let failedStatus = item.publisher(for: \.status)
+            .filter { $0 == .failed }
+            .map { _ in () }
+        let failedToEnd = NotificationCenter.default
+            .publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)
+            .map { _ in () }
+        itemFailureObservation = failedStatus.merge(with: failedToEnd)
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak item] _ in
+                Task { @MainActor in
+                    guard let self, let item, item === self.player.currentItem else { return }
+                    self.itemFailureObservation = nil
+                    self.onCurrentItemFailed?()
+                }
+            }
     }
 
     func seek(toSeconds seconds: Double) {
@@ -157,6 +226,9 @@ final class PlayerViewModel: ObservableObject {
             self.endObserver = nil
         }
         onEnded = nil
+        onCurrentItemFailed = nil
+        pendingSourceToken = nil
+        itemFailureObservation = nil
         cancellables.forEach { $0.cancel() }
         cancellables.removeAll()
     }

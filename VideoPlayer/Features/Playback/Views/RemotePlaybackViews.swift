@@ -27,7 +27,18 @@ struct DraggablePlayerView: View {
     @State private var dragOffset: CGSize = .zero
     @State private var isChangingVideo = false
     @State private var showSameAlbumOnly: Bool = false
-    @State private var selectedQuality: String = "original"
+    @State private var selectedQuality: RemotePlaybackQuality = .original
+    /// 選んだ画質（HLS を選んだときだけ HLS が残る．`RemoteHLSPlayback.storedPreference`）．
+    @AppStorage(RemoteHLSPlayback.preferenceKey) private var storedQualityPreference: String = RemotePlaybackQuality.original.rawValue
+    /// いまの動画でオンデマンド HLS を使えるか（使えるときだけ画質の選択肢に出す）．
+    @State private var hlsAvailability: RemoteHLSPlayback.Availability = .unknown
+    @State private var hlsTask: Task<Void, Never>? = nil
+    @State private var isPreparingHLS: Bool = false
+    /// HLS へ切り替える前の画質（準備をやめた・失敗したときにこれへ戻す）．
+    @State private var qualityBeforeHLS: RemotePlaybackQuality = .original
+    /// HLS からオリジナルに戻したときなどに，動画の上へ少しの間だけ出す知らせ．
+    @State private var playbackNotice: String? = nil
+    @State private var playbackNoticeTask: Task<Void, Never>? = nil
     
     @State private var showTitlePopup: Bool = false
 
@@ -95,6 +106,7 @@ struct DraggablePlayerView: View {
         )
         .onAppear {
             playerManager.onEnded = { handlePlaybackEnded() }
+            playerManager.onCurrentItemFailed = { handleHLSPlaybackFailure() }
             syncCurrentIndexWithPlayingVideo()
         }
         .onChange(of: videos) { _, _ in
@@ -105,6 +117,8 @@ struct DraggablePlayerView: View {
         }
         .onReceive(playerManager.$isReadyToPlay) { ready in
             if ready { isChangingVideo = false }
+            // オリジナルで再生できる状態になってから HLS を確かめる（切り替えるときは今の位置を引き継ぐ）．
+            if ready, videos.indices.contains(currentIndex) { refreshHLS(for: videos[currentIndex]) }
             if ready && isSlideshow { scheduleSlideshowAdvance() }
         }
         .onReceive(playerManager.$currentTime) { currentTime in
@@ -117,6 +131,8 @@ struct DraggablePlayerView: View {
         .onDisappear {
             slideshowTask?.cancel()
             prepareTask?.cancel()
+            hlsTask?.cancel()
+            playbackNoticeTask?.cancel()
             saveCurrentProgress()
             cleanupProxies()
             playerManager.shutdown()
@@ -165,7 +181,7 @@ struct DraggablePlayerView: View {
                 Button("キャンセル") {
                     prepareTask?.cancel()
                     isPreparingQuality = false
-                    selectedQuality = "original"
+                    selectedQuality = .original
                 }
                 .foregroundColor(Color.appIcon)
                 .padding(.top, 4)
@@ -176,6 +192,35 @@ struct DraggablePlayerView: View {
         .transition(.opacity)
     }
     
+    /// HLS の準備中・オリジナルへ戻したときの小さな知らせ．準備中もオリジナルの再生は止めない．
+    @ViewBuilder
+    private var hlsStatusOverlay: some View {
+        if isPreparingHLS {
+            HStack(spacing: 8) {
+                ProgressView().tint(.white)
+                Text("HLS を準備中…").font(.caption.weight(.semibold))
+                Button("やめる") { cancelHLSPreparation() }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.appIcon)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.6), in: Capsule())
+            .transition(.opacity)
+        } else if let playbackNotice {
+            Text(playbackNotice)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.6), in: Capsule())
+                .padding(.horizontal, 16)
+                .transition(.opacity)
+        }
+    }
+
     private var titlePopupOverlay: some View {
         ZStack {
             Color.black.opacity(0.6)
@@ -247,6 +292,7 @@ struct DraggablePlayerView: View {
         VideoStage(manager: playerManager, source: .remote(serverAddress, videos[currentIndex].id), close: closePlayer)
           .frame(height: videoHeight + panelHeight)
           .overlay { if isPreparingQuality { preparingOverlay } }
+          .overlay(alignment: .top) { hlsStatusOverlay.padding(.top, 12) }
         upNextList(availableWidth: width)
       }
       .background(ArkTheme.canvas)
@@ -563,12 +609,15 @@ struct DraggablePlayerView: View {
             Spacer(minLength: 8)
 
             Menu {
-                Button(action: { changeQuality("original") }) { if selectedQuality == "original" { Label("オリジナル", systemImage: "checkmark") } else { Text("オリジナル") } }
-                Button(action: { changeQuality("1080p") }) { if selectedQuality == "1080p" { Label("1080p (軽量・変換)", systemImage: "checkmark") } else { Text("1080p (軽量・変換)") } }
+                ForEach(availableQualities, id: \.self) { quality in
+                    Button(action: { changeQuality(quality) }) {
+                        if selectedQuality == quality { Label(quality.menuTitle, systemImage: "checkmark") } else { Text(quality.menuTitle) }
+                    }
+                }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
-                    Text(qualityLabel(selectedQuality)).font(.caption.weight(.bold))
+                    Text(selectedQuality.badgeLabel).font(.caption.weight(.bold))
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 11)
@@ -673,33 +722,132 @@ struct DraggablePlayerView: View {
         #endif
     }
     
-    private func qualityLabel(_ q: String) -> String { switch q { case "1080p": return "1080p"; case "540p": return "540p"; default: return "標準" } }
-    
-    private func changeQuality(_ q: String) {
+    /// 画質メニューに出す選択肢．HLS はサーバーが対応していて，その動画で使えるときだけ．
+    private var availableQualities: [RemotePlaybackQuality] {
+        var qualities: [RemotePlaybackQuality] = [.original, .proxy1080p]
+        if hlsAvailability == .available || selectedQuality == .hls { qualities.append(.hls) }
+        return qualities
+    }
+
+    private func changeQuality(_ q: RemotePlaybackQuality) {
+        // 同じものを選び直しても何もしない（1080p は変換をやり直せるよう今までどおり）．
+        guard q != selectedQuality || q == .proxy1080p else { return }
+        // HLS の準備中に替えたら，裏で読み込んでいる HLS は捨てる（オリジナルはそのまま再生している）．
+        let wasPreparingHLS = isPreparingHLS
+        let previous = selectedQuality
+        // いま実際に流れている画質（1080p の変換待ちの間はオリジナルが流れている）．
+        let playing: RemotePlaybackQuality = (previous == .proxy1080p && isPreparingQuality) ? .original : previous
+        hlsTask?.cancel()
+        withArkAnimation { isPreparingHLS = false }
         selectedQuality = q
+        storedQualityPreference = RemoteHLSPlayback.storedPreference(afterSelecting: q).rawValue
         let currentVideo = videos[currentIndex]
 
-        if q == "original" {
+        switch q {
+        case .original:
             prepareTask?.cancel()
             isPreparingQuality = false
+            // HLS の準備中にオリジナルの再生が続いていたなら，読み直さない．
+            if wasPreparingHLS && previous == .hls && qualityBeforeHLS == .original { return }
             if let newURL = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(currentVideo.id)") {
                 playerManager.changeQuality(to: newURL)
             }
+        case .hls:
+            prepareTask?.cancel()
+            isPreparingQuality = false
+            hlsTask = Task { await switchToHLS(video: currentVideo, from: playing) }
+        case .proxy1080p:
+            prepareTask?.cancel()
+            prepareProgress = 0
+            withArkAnimation { isPreparingQuality = true }
+            prepareTask = Task { await prepareAndSwitch(video: currentVideo, quality: q) }
+        }
+    }
+
+    // MARK: - オンデマンド HLS（HR0101/ArkServer#131）
+
+    /// いまの動画で HLS を使えるか確かめ，HLS を覚えていれば切り替える．
+    private func refreshHLS(for video: RemoteVideoInfo) {
+        hlsTask?.cancel()
+        let applyPreference = !isSlideshow && selectedQuality == .original
+        hlsTask = Task {
+            let availability = await probeHLS(video: video)
+            guard !Task.isCancelled, videos.indices.contains(currentIndex), videos[currentIndex].id == video.id else { return }
+            hlsAvailability = availability
+            let preference = RemoteHLSPlayback.preference(from: storedQualityPreference)
+            guard applyPreference, selectedQuality == .original,
+                  RemoteHLSPlayback.initialQuality(preference: preference, availability: availability) == .hls else { return }
+            await switchToHLS(video: video, from: .original)
+        }
+    }
+
+    /// マスタープレイリストを 1 回取って，その動画で HLS を使えるか確かめる（PIN はヘッダで付ける）．
+    @MainActor
+    private func probeHLS(video: RemoteVideoInfo) async -> RemoteHLSPlayback.Availability {
+        guard let url = RemoteHLSPlayback.masterPlaylistURL(address: serverAddress, videoID: video.id) else { return .unavailable }
+        var req = ServerAuth.request(url, address: serverAddress)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 10
+        guard let (data, response) = try? await URLSession.shared.data(for: req) else { return .unknown }
+        return RemoteHLSPlayback.availability(statusCode: (response as? HTTPURLResponse)?.statusCode, body: data)
+    }
+
+    /// HLS を裏で読み込み，再生できる状態になったら今の位置で差し替える．間に合わない・失敗したらオリジナルのまま．
+    @MainActor
+    /// - Parameter from: いま流れている画質（準備をやめた・失敗したときはこれに戻す）．
+    private func switchToHLS(video: RemoteVideoInfo, from previous: RemotePlaybackQuality) async {
+        guard let url = RemoteHLSPlayback.masterPlaylistURL(address: serverAddress, videoID: video.id) else { return }
+        qualityBeforeHLS = previous
+        selectedQuality = .hls
+        withArkAnimation { isPreparingHLS = true }
+        let outcome = await playerManager.switchSourceWhenReady(to: url, timeout: RemoteHLSPlayback.readyTimeout)
+        let isCurrent = !Task.isCancelled && videos.indices.contains(currentIndex) && videos[currentIndex].id == video.id
+        switch RemoteHLSPlayback.resolution(for: outcome) {
+        case .keepHLS:
+            withArkAnimation { isPreparingHLS = false }
+        case .fallBack(let message):
+            guard isCurrent else { return }
+            withArkAnimation { isPreparingHLS = false }
+            // 裏で読み込んでいただけなので，切り替える前の画質の再生はそのまま続いている．
+            selectedQuality = qualityBeforeHLS
+            showPlaybackNotice(message)
+        case .ignore:
             return
         }
+    }
 
-        prepareTask?.cancel()
-        prepareProgress = 0
-        withArkAnimation { isPreparingQuality = true }
-        prepareTask = Task { await prepareAndSwitch(video: currentVideo, quality: q) }
+    private func cancelHLSPreparation() {
+        hlsTask?.cancel()
+        withArkAnimation { isPreparingHLS = false }
+        selectedQuality = qualityBeforeHLS
+    }
+
+    /// HLS で再生し始めたあとに読めなくなったら，今の位置からオリジナルに戻す．
+    private func handleHLSPlaybackFailure() {
+        guard selectedQuality == .hls, videos.indices.contains(currentIndex) else { return }
+        selectedQuality = .original
+        if let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(videos[currentIndex].id)") {
+            playerManager.changeQuality(to: url)
+        }
+        showPlaybackNotice(RemoteHLSPlayback.lostMessage)
+    }
+
+    private func showPlaybackNotice(_ message: String) {
+        playbackNoticeTask?.cancel()
+        withArkAnimation { playbackNotice = message }
+        playbackNoticeTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            withArkAnimation { playbackNotice = nil }
+        }
     }
 
     @MainActor
-    private func prepareAndSwitch(video: RemoteVideoInfo, quality: String) async {
+    private func prepareAndSwitch(video: RemoteVideoInfo, quality: RemotePlaybackQuality) async {
         guard let prepareURL = ServerAuth.mediaURL(
             address: serverAddress,
             path: "/video/\(video.id)/prepare",
-            query: [URLQueryItem(name: "q", value: quality)]
+            query: [URLQueryItem(name: "q", value: quality.rawValue)]
         ) else {
             withArkAnimation { isPreparingQuality = false }
             return
@@ -716,7 +864,7 @@ struct DraggablePlayerView: View {
                     if resp.state == "ready" {
                         // 待っている間に別画質/別動画へ切り替わっていない場合のみ反映
                         if selectedQuality == quality, video.id == videos[currentIndex].id,
-                           let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)", query: [URLQueryItem(name: "q", value: quality)]) {
+                           let url = ServerAuth.mediaURL(address: serverAddress, path: "/video/\(video.id)", query: [URLQueryItem(name: "q", value: quality.rawValue)]) {
                             playerManager.changeQuality(to: url)
                         }
                         withArkAnimation { isPreparingQuality = false }
@@ -725,13 +873,13 @@ struct DraggablePlayerView: View {
                 }
             } catch {
                 withArkAnimation { isPreparingQuality = false }
-                selectedQuality = "original"
+                selectedQuality = .original
                 return
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         withArkAnimation { isPreparingQuality = false }
-        selectedQuality = "original"
+        selectedQuality = .original
     }
 
     private func cleanupProxies() {
@@ -798,14 +946,18 @@ struct DraggablePlayerView: View {
         generator.impactOccurred()
 
         // 自動送り時に変換待ちが発生しないよう、動画切り替えで画質をオリジナルへ戻す
+        // HLS を覚えているときは，新しい動画がオリジナルで再生できる状態になってから確かめ直して切り替える．
         prepareTask?.cancel()
         isPreparingQuality = false
-        selectedQuality = "original"
+        hlsTask?.cancel()
+        isPreparingHLS = false
+        hlsAvailability = .unknown
+        selectedQuality = .original
         let newVideo = videos[newIndex]
         guard let newURL = ServerAuth.mediaURL(
             address: serverAddress,
             path: "/video/\(newVideo.id)",
-            query: [URLQueryItem(name: "q", value: selectedQuality)]
+            query: [URLQueryItem(name: "q", value: selectedQuality.rawValue)]
         ) else { return }
         isChangingVideo = true
 

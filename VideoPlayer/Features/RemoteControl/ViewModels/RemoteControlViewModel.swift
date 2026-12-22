@@ -218,9 +218,11 @@ final class RemoteControlViewModel: ObservableObject {
   }
 
   /// 動画を Mac で再生する。成功したときだけリモコンへ移り，失敗したら理由を返す（操作した画面で出す）。
+  /// `startSeconds` を渡すと，その位置から始める（手元で観ていた続き）。
   func openOnMac(
     videoID: String,
     albumID: String?,
+    startSeconds: Double? = nil,
     serverAddress: String
   ) async -> MacPlaybackOutcome {
     guard !isSendingCommand else { return .busy }
@@ -233,6 +235,7 @@ final class RemoteControlViewModel: ObservableObject {
       try await RemoteControlService.open(
         videoID: videoID,
         albumID: albumID,
+        startSeconds: startSeconds,
         serverAddress: serverAddress,
         session: session
       )

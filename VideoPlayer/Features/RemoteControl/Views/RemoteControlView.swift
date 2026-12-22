@@ -117,6 +117,7 @@ struct RemoteControlView: View {
   @State private var isScrubbing = false
   @State private var volume = 1.0
   @State private var isAdjustingVolume = false
+  @State private var isShowingFilmstrip = false
 
   private let controlButtonSize: CGFloat = 48
   private let primaryControlButtonSize: CGFloat = 72
@@ -162,6 +163,12 @@ struct RemoteControlView: View {
       }
       .navigationTitle("Macリモコン")
     }
+    // 再生が止まってリモコンの表示が切り替わっても閉じないよう，画面全体に付ける。
+    .fullScreenCover(isPresented: $isShowingFilmstrip) {
+      if let serverAddress {
+        FilmstripScrubberView(serverAddress: serverAddress, remote: viewModel)
+      }
+    }
     .onAppear {
       scrubPosition = viewModel.playbackState.currentTime
       volume = viewModel.playbackState.volume
@@ -169,6 +176,7 @@ struct RemoteControlView: View {
     }
     .onChange(of: serverAddress) { _, address in
       viewModel.start(serverAddress: address)
+      if address == nil { isShowingFilmstrip = false }
     }
     .onChange(of: viewModel.playbackState.currentTime) { _, currentTime in
       if !isScrubbing { scrubPosition = currentTime }
@@ -206,6 +214,7 @@ struct RemoteControlView: View {
   private var nowPlayingView: some View {
     VStack(spacing: 24) {
       chapterTimelineView
+      filmstripButton
       playbackInformation
       timelineControl
       transportControls
@@ -247,6 +256,18 @@ struct RemoteControlView: View {
       }
       .scrollIndicators(.hidden)
     }
+  }
+
+  /// 画面いっぱいのコマの帯でなぞって探す（HR0101/ArkServer#146）。
+  /// 古い Mac で使えないときは，開いた画面で「この Mac では使えません」と出す。
+  private var filmstripButton: some View {
+    Button {
+      isShowingFilmstrip = true
+    } label: {
+      Label("フィルムストリップで探す", systemImage: "film")
+    }
+    .buttonStyle(AppSecondaryButtonStyle(fullWidth: true))
+    .accessibilityHint("コマの帯をなぞって位置を探し，指を離すと Mac がその位置へ移ります")
   }
 
   private var playbackInformation: some View {

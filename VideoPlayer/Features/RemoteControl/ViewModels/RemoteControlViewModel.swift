@@ -140,16 +140,41 @@ final class RemoteControlViewModel: ObservableObject {
 
     // 通常再生と差分切り替え再生は別のプレイヤーなので、1 回の更新で両方を見に行く。
     // 順番待ちさせると更新が 2 倍もたつくため、並べて投げて両方そろってから反映する。
-    async let playback = RemoteControlService.fetchState(serverAddress: ticket.serverAddress, session: session)
-    async let variant = RemoteControlService.fetchVariantState(serverAddress: ticket.serverAddress, session: session)
+    // 片方が失敗しても，取れたほうは反映する（差分側の失敗で，通常再生まで操作できなくしない）。
+    async let playback = fetchPlaybackResult(ticket: ticket)
+    async let variant = fetchVariantResult(ticket: ticket)
+    let (playbackResult, variantResult) = await (playback, variant)
+    guard !Task.isCancelled else { return }
 
+    var firstError: Error?
+    switch playbackResult {
+    case .success(let state): applyPlayback(state, ticket: ticket)
+    case .failure(let error): firstError = error
+    }
+    switch variantResult {
+    case .success(let state): applyVariant(state, ticket: ticket)
+    case .failure(let error): firstError = firstError ?? error
+    }
+    // 反映するとエラーの表示が消えるので，エラーは最後に出す。
+    if let firstError { applyError(firstError, ticket: ticket) }
+  }
+
+  private func fetchPlaybackResult(ticket: Ticket) async -> Result<RemotePlaybackState, Error> {
     do {
-      let (fetchedPlayback, fetchedVariant) = try await (playback, variant)
-      guard !Task.isCancelled else { return }
-      applyPlayback(fetchedPlayback, ticket: ticket)
-      applyVariant(fetchedVariant, ticket: ticket)
+      return .success(try await RemoteControlService.fetchState(serverAddress: ticket.serverAddress, session: session))
     } catch {
-      applyError(error, ticket: ticket)
+      return .failure(error)
+    }
+  }
+
+  private func fetchVariantResult(ticket: Ticket) async -> Result<RemoteVariantState, Error> {
+    do {
+      return .success(try await RemoteControlService.fetchVariantState(serverAddress: ticket.serverAddress, session: session))
+    } catch RemoteControlServiceError.variantRemoteUnsupported {
+      // 差分のリモコンを持たない古い ArkServer では，差分は再生していないものとして扱う。
+      return .success(.idle)
+    } catch {
+      return .failure(error)
     }
   }
 
@@ -289,9 +314,10 @@ final class RemoteControlViewModel: ObservableObject {
   }
 
   /// 失敗も，前のつなぎ先や古い要求のものは出さない（新しい表示の上にエラーが出ないように）。
+  /// 同じ番号は出す（1 回の更新で，片方だけ反映できて，もう片方が失敗したとき）。
   private func applyError(_ error: Error, ticket: Ticket) {
     guard isCurrent(ticket),
-          ticket.sequence > max(appliedPlaybackSequence, appliedVariantSequence) else { return }
+          ticket.sequence >= max(appliedPlaybackSequence, appliedVariantSequence) else { return }
     errorMessage = Self.displayMessage(for: error)
   }
 

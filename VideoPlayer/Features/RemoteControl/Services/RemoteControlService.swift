@@ -5,6 +5,8 @@ enum RemoteControlServiceError: LocalizedError {
   case authenticationRequired
   case invalidResponse
   case serverRejected(statusCode: Int, message: String)
+  /// Mac の ArkServer が古く，差分切り替え再生のリモコンの API を持たない（404）
+  case variantRemoteUnsupported
 
   var errorDescription: String? {
     switch self {
@@ -16,6 +18,8 @@ enum RemoteControlServiceError: LocalizedError {
       return "Macサーバーから正しい応答を受信できませんでした．"
     case .serverRejected(_, let message):
       return message
+    case .variantRemoteUnsupported:
+      return "MacのArkServerが，差分切り替え再生のリモコンに対応していません．ArkServerを更新してください．"
     }
   }
 }
@@ -84,7 +88,7 @@ enum RemoteControlService {
       path: "/remote/variant",
       method: "GET"
     )
-    let data = try await execute(request, session: session)
+    let data = try await executeVariant(request, session: session)
     do {
       return try JSONDecoder().decode(RemoteVariantState.self, from: data)
     } catch {
@@ -103,7 +107,7 @@ enum RemoteControlService {
       method: "POST"
     )
     request.httpBody = try JSONEncoder().encode(command)
-    let data = try await execute(request, session: session)
+    let data = try await executeVariant(request, session: session)
     do {
       return try JSONDecoder().decode(RemoteVariantState.self, from: data)
     } catch {
@@ -125,7 +129,16 @@ enum RemoteControlService {
     request.httpBody = try JSONEncoder().encode(
       RemoteVariantOpenCommand(videoIDs: videoIDs)
     )
-    _ = try await execute(request, session: session)
+    _ = try await executeVariant(request, session: session)
+  }
+
+  /// 差分の API を呼ぶ．404 は「API を持たない古い ArkServer」として，ほかの失敗と分ける．
+  private static func executeVariant(_ request: URLRequest, session: URLSession) async throws -> Data {
+    do {
+      return try await execute(request, session: session)
+    } catch RemoteControlServiceError.serverRejected(404, _) {
+      throw RemoteControlServiceError.variantRemoteUnsupported
+    }
   }
 
   private static func makeRequest(

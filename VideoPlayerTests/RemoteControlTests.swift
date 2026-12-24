@@ -201,6 +201,49 @@ struct RemoteControlTests {
     model.stop()
   }
 
+  // MARK: - 差分切り替え再生の失敗を切り離す
+
+  @Test("差分の API が無い古い ArkServer（404）でも，エラーを出さずに通常再生を操作できる")
+  func missingVariantAPIDoesNotBreakTheRemote() async {
+    StubMac.reset()
+    // /remote/variant は積まない（代わりの Mac は 404 を返す）。
+    StubMac.enqueue("mac-a.local", "/remote/playback", StubMac.Reply(body: playback(time: 12)))
+    StubMac.enqueue("mac-a.local", "/remote/playback/command", StubMac.Reply(body: playback(time: 42)))
+    let model = makeViewModel()
+    model.start(serverAddress: macA)
+    await waitUntil { model.playbackState.isAvailable }
+    #expect(model.playbackState.currentTime == 12)
+    #expect(model.variantState == .idle)
+    #expect(model.errorMessage == nil)
+
+    await model.send(action: .seekTo, value: 42)
+    #expect(model.playbackState.currentTime == 42)
+    #expect(model.errorMessage == nil)
+    model.stop()
+  }
+
+  @Test("差分の取得がほかの理由で失敗したら，通常再生を反映したうえで理由も出す")
+  func variantFailureKeepsPlaybackAndShowsTheReason() async {
+    StubMac.reset()
+    StubMac.enqueue("mac-a.local", "/remote/playback", StubMac.Reply(body: playback(time: 12)))
+    StubMac.enqueue("mac-a.local", "/remote/variant", StubMac.Reply(status: 500, body: "差分の状態を読めません"))
+    let model = makeViewModel()
+    model.start(serverAddress: macA)
+    await waitUntil { model.errorMessage != nil }
+    #expect(model.playbackState.currentTime == 12)
+    #expect(model.errorMessage == "差分の状態を読めません")
+    model.stop()
+  }
+
+  @Test("古い ArkServer へ差分を送ったら，更新が要ることを伝える")
+  func openingVariantsOnAnOldServerExplainsWhy() async {
+    StubMac.reset()
+    let model = makeViewModel()
+    let opened = await model.openVariantOnMac(videoIDs: ["a", "b"], serverAddress: macA)
+    #expect(!opened)
+    #expect(model.errorMessage == RemoteControlServiceError.variantRemoteUnsupported.errorDescription)
+  }
+
   // MARK: - 古い応答を捨てる（#7）
 
   @Test("操作の直後に，それより前に出した取得の遅い応答で表示が戻らない")
